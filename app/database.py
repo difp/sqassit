@@ -648,6 +648,14 @@ async def set_user_avatar(telegram_id: int, file_id: str) -> None:
     )
 
 
+async def clear_user_avatar(telegram_id: int) -> None:
+    """Сбрасывает устаревший file_id: версия URL изменится, фото перезагрузится."""
+    await _execute(
+        "UPDATE users SET avatar_file_id = NULL WHERE telegram_id = ?",
+        (telegram_id,),
+    )
+
+
 async def set_user_notes(telegram_id: int, notes: str) -> None:
     """Обновляет скрытые заметки тренера о игроке."""
     await _execute("UPDATE users SET notes = ? WHERE telegram_id = ?", (notes, telegram_id))

@@ -26,7 +26,7 @@ from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlencode
 
 import aiosqlite
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import (
     BufferedInputFile,
     InlineKeyboardButton,
@@ -83,6 +83,10 @@ templates.env.globals["asset_version"] = APP_VERSION
 # Аватарки: диск-кэш создаётся в lifespan. Ограничение на размер одного файла,
 # чтобы повреждённый/подменённый file_id не съел память.
 _AVATAR_MAX_BYTES = 10 * 1024 * 1024
+
+
+class _AvatarFileGone(Exception):
+    """Telegram больше не знает этот file_id (фото удалено/устарело)."""
 
 
 _bot_check_cache: tuple[float, bool] = (0.0, False)
@@ -4825,6 +4829,13 @@ async def _download_avatar(
         if not file.file_path:
             return None
         buffer = await app.state.bot.download_file(file.file_path)
+    except TelegramBadRequest as exc:
+        # file_id живёт не вечно и перестаёт работать после смены фото или
+        # чистки на стороне Telegram. Это не сбой сервера: вызывающий код
+        # обновит file_id и повторит попытку, иначе каждый <img> получал 502
+        # и клиенты бесконечно повторяли запрос.
+        logger.warning("Telegram не отдал аватарку %s: %s", telegram_id, exc)
+        raise _AvatarFileGone from exc
     except Exception as exc:
         logger.warning("Не удалось скачать аватарку %s", telegram_id, exc_info=True)
         raise HTTPException(status_code=502, detail="Telegram недоступен.") from exc
@@ -4838,6 +4849,44 @@ async def _download_avatar(
         )
         raise HTTPException(status_code=502, detail="Аватарка слишком большая.")
     return shrink_avatar(content, sniff_media_type(content))
+
+
+async def _refresh_stale_avatar(
+    telegram_id: int, old_version: str
+) -> tuple[tuple[bytes, str] | None, str]:
+    """
+    Обновляет устаревший file_id и пытается скачать фото ещё раз.
+
+    Возвращает ``(файл_или_None, новая_версия)``. Если у пользователя больше
+    нет фото или Telegram не дал рабочий file_id, обе версии (старая ссылка
+    и новая) попадают в negative cache, чтобы клиенты не долбили Telegram
+    повторными запросами. Сетевой сбой Telegram не считается удалением фото:
+    file_id сохраняется, ответ — 502, следующий запрос попробует снова.
+    """
+    store = _avatar_store()
+    refreshed = await bot_module._cache_avatar(app.state.bot, telegram_id)
+    if not refreshed:
+        raise HTTPException(status_code=502, detail="Telegram недоступен.")
+
+    # Старая ссылка уже не оживёт: её версия привязана к битому file_id.
+    store.mark_missing(telegram_id, old_version)
+
+    row = await db.get_user(telegram_id)
+    new_file_id = row["avatar_file_id"] if row is not None else None
+    new_version = avatar_version(settings.bot_token, telegram_id, new_file_id)
+    try:
+        downloaded = await _download_avatar(telegram_id, new_file_id)
+    except _AvatarFileGone:
+        downloaded = None
+    if downloaded is not None:
+        return downloaded, new_version
+
+    # Telegram ответил, но рабочего file_id нет (фото нет или он тоже битый).
+    await db.clear_user_avatar(telegram_id)
+    empty_version = avatar_version(settings.bot_token, telegram_id, None)
+    store.mark_missing(telegram_id, new_version)
+    store.mark_missing(telegram_id, empty_version)
+    return None, empty_version
 
 
 async def _serve_avatar(
@@ -4885,7 +4934,12 @@ async def _serve_avatar(
         async with store.single_flight(telegram_id, version):
             cached = await store.get(telegram_id, version)
             if cached is None:
-                downloaded = await _download_avatar(telegram_id, file_id)
+                try:
+                    downloaded = await _download_avatar(telegram_id, file_id)
+                except _AvatarFileGone:
+                    downloaded, version = await _refresh_stale_avatar(
+                        telegram_id, version
+                    )
                 if downloaded is None:
                     store.mark_missing(telegram_id, version)
                     raise HTTPException(status_code=404, detail="Аватарка недоступна.")

@@ -63,6 +63,11 @@ def client(monkeypatch):
     for suffix in ("", "-wal", "-shm"):
         Path(f"{settings.db_path}{suffix}").unlink(missing_ok=True)
     shutil.rmtree(settings.avatar_cache_dir, ignore_errors=True)
+    # Кэш аватарок живёт в памяти между тестами: сбрасываем и его, иначе
+    # negative cache одного теста протекает в следующий.
+    mainmod.app.state.avatar_cache = avatarsmod.AvatarCache(
+        settings.avatar_cache_dir
+    )
     mainmod._bot_check_cache = (0.0, False)
     mainmod._message_limiter.clear()
     mainmod._apply_limiter.clear()
@@ -2550,6 +2555,180 @@ def test_avatar_negative_cache_download_and_revalidation(client, monkeypatch):
     assert client.get(
         "/api/avatar/999", params={"token": missing_token}
     ).status_code == 404
+
+
+def test_avatar_stale_file_id_is_refreshed(client, monkeypatch):
+    """Устаревший file_id обновляется, а не превращается в вечный 502."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def refresh(bot, telegram_id):
+        lookups["refresh"] += 1
+        await mainmod.db.set_user_avatar(telegram_id, "fresh-file")
+        return True
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        if file_id == "stale-file":
+            raise TelegramBadRequest(
+                method=GetFile(file_id=file_id),
+                message="Bad Request: wrong file_id or the file is temporarily unavailable",
+            )
+        return SimpleNamespace(file_path="photo.jpg")
+
+    async def download_file(path):
+        return SimpleNamespace(getvalue=lambda: b"\xff\xd8\xfffresh")
+
+    monkeypatch.setattr(botmod, "_cache_avatar", refresh)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+    monkeypatch.setattr(mainmod.app.state.bot, "download_file", download_file)
+
+    stale_url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    response = client.get(stale_url)
+    assert response.status_code == 200
+    assert response.content == b"\xff\xd8\xfffresh"
+    assert lookups["refresh"] == 1
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored == "fresh-file"
+
+    # Следующий рендер уже отдаёт новый URL, и он берётся из кэша.
+    fresh_url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert fresh_url != stale_url
+    assert client.get(fresh_url).status_code == 200
+    calls = lookups["get_file"]
+    assert client.get(fresh_url).status_code == 200
+    assert lookups["get_file"] == calls
+
+
+def test_avatar_stale_file_id_without_photo_is_404(client, monkeypatch):
+    """Если фото больше нет — 404 и negative cache, а не 502 на каждый запрос."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def no_photo(bot, telegram_id):
+        lookups["refresh"] += 1
+        return True
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        raise TelegramBadRequest(
+            method=GetFile(file_id=file_id),
+            message="Bad Request: wrong file_id or the file is temporarily unavailable",
+        )
+
+    monkeypatch.setattr(botmod, "_cache_avatar", no_photo)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+
+    url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert client.get(url).status_code == 404
+    # Старый file_id пробуется ещё раз после обновления и тоже отбит Telegram.
+    assert lookups == {"refresh": 1, "get_file": 2}
+
+    # Negative cache: повторный запрос не идёт в Telegram и не даёт 502.
+    before = dict(lookups)
+    assert client.get(url).status_code == 404
+    assert lookups == before
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored is None
+
+
+def test_avatar_refresh_network_failure_is_502_without_reset(client, monkeypatch):
+    """Сеть недоступна — 502 и file_id сохраняется; следующий запрос повторяет."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def refresh_failed(bot, telegram_id):
+        lookups["refresh"] += 1
+        return False
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        raise TelegramBadRequest(
+            method=GetFile(file_id=file_id),
+            message="Bad Request: wrong file_id or the file is temporarily unavailable",
+        )
+
+    monkeypatch.setattr(botmod, "_cache_avatar", refresh_failed)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+
+    url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert client.get(url).status_code == 502
+    # Сбой сети не кэшируется как «фото удалено»: пробуем снова.
+    assert client.get(url).status_code == 502
+    assert lookups == {"refresh": 2, "get_file": 2}
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored == "stale-file"
+
+
+def test_avatar_stale_file_id_after_refresh_is_404(client, monkeypatch):
+    """Обновлённый file_id тоже оказался битым: 404 без повторов, не 502."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def still_stale(bot, telegram_id):
+        lookups["refresh"] += 1
+        await mainmod.db.set_user_avatar(telegram_id, "still-stale")
+        return True
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        raise TelegramBadRequest(
+            method=GetFile(file_id=file_id),
+            message="Bad Request: wrong file_id or the file is temporarily unavailable",
+        )
+
+    monkeypatch.setattr(botmod, "_cache_avatar", still_stale)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+
+    url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert client.get(url).status_code == 404
+    assert lookups == {"refresh": 1, "get_file": 2}
+
+    before = dict(lookups)
+    assert client.get(url).status_code == 404
+    assert lookups == before
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored is None
 
 
 def test_profile_descriptions_allow_450_characters(client):
