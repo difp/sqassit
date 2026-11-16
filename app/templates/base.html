@@ -1459,13 +1459,22 @@
       return (tg && tg.initData) || INIT_DATA;
     }
 
-    async function waitForInitData() {
-      if (SESSION_TOKEN || currentInitData() || !tg) return;
-      // В Telegram WebView initData иногда появляется на мгновение позже
-      // первого тика скрипта. Не отправляем заведомо неавторизованные запросы.
-      for (let i = 0; i < 10 && !currentInitData(); i++) {
-        await new Promise(resolve => setTimeout(resolve, 100));
+    // Telegram на части клиентов (особенно iOS) заполняет initData не в
+    // первый тик после загрузки скрипта. Ждём один раз на всю страницу, а не
+    // по секунде перед каждым параллельным запросом: иначе первое открытие
+    // выглядит «медленным», а при пустой initData каждый запрос уходит
+    // заведомо неавторизованным и получает 401.
+    let INIT_DATA_WAIT = null;
+    function waitForInitData() {
+      if (SESSION_TOKEN || currentInitData() || !tg) return Promise.resolve();
+      if (!INIT_DATA_WAIT) {
+        INIT_DATA_WAIT = (async () => {
+          for (let i = 0; i < 25 && !currentInitData(); i++) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+        })();
       }
+      return INIT_DATA_WAIT;
     }
 
     const GET_RETRY_DELAYS_MS = [0, 900];
@@ -2361,11 +2370,16 @@
           APP.authError = e;
           const authFailed = e && e.status === 401;
           const reason = e && e.data && (e.data.detail || e.data.error);
+          // Пустой initData и просроченная сессия лечатся по-разному: в первом
+          // случае приложение открыто не из Telegram, и перезапуск не поможет.
+          const noAuthData = authFailed && !currentInitData();
           showAuthError(
             authFailed
-              ? (reason
-                  ? 'Не удалось авторизоваться: ' + reason + ' Закройте мини-приложение и откройте его заново.'
-                  : 'Сессия устарела. Закройте мини-приложение и откройте его заново.')
+              ? (noAuthData
+                  ? 'Telegram не передал данные авторизации. Откройте приложение кнопкой «Открыть» в боте — обычная перезагрузка страницы не поможет.'
+                  : (reason
+                      ? 'Не удалось авторизоваться: ' + reason + ' Закройте мини-приложение и откройте его заново.'
+                      : 'Сессия устарела. Закройте мини-приложение и откройте его заново.'))
               : ((e && e.message) || 'Не удалось загрузить профиль.'),
             !authFailed,
             Boolean(authFailed)

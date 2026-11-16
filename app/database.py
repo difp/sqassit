@@ -582,6 +582,28 @@ async def get_user(telegram_id: int) -> aiosqlite.Row | None:
     return await _fetchone("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,))
 
 
+async def get_user_with_roles(telegram_id: int) -> aiosqlite.Row | None:
+    """
+    Карточка пользователя вместе с ролью тренера одним запросом.
+
+    Авторизация выполняется на каждом запросе API, поэтому вместо отдельных
+    ``get_user`` + ``is_coach_id`` + ``is_manager_id`` читаем всё одним
+    SELECT: это заметно сокращает число обращений к общему соединению SQLite
+    при открытии мини-приложения, которое параллельно делает 4–6 запросов.
+    """
+    return await _fetchone(
+        """
+        SELECT u.*,
+               (c.telegram_id IS NOT NULL) AS coach_registered,
+               COALESCE(c.is_manager, 0)   AS coach_is_manager
+          FROM users u
+          LEFT JOIN coaches c ON c.telegram_id = u.telegram_id
+         WHERE u.telegram_id = ?
+        """,
+        (telegram_id,),
+    )
+
+
 async def create_auth_session(
     token_hash: str, telegram_id: int, expires_at: int
 ) -> None:
@@ -604,6 +626,14 @@ async def get_auth_session(token_hash: str) -> aiosqlite.Row | None:
         await delete_auth_session(token_hash)
         return None
     return row
+
+
+async def extend_auth_session(token_hash: str, expires_at: int) -> None:
+    """Продлевает живую сессию, не меняя сам токен (скользящий TTL)."""
+    await _execute(
+        "UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?",
+        (int(expires_at), token_hash),
+    )
 
 
 async def delete_auth_session(token_hash: str) -> None:
@@ -1117,31 +1147,72 @@ async def create_training(
     )
 
 
-async def update_training_details(training_id: int, training_type: str, start_at: int) -> bool:
-    """Меняет занятие, сохраняя записи; при переносе обновляет напоминания."""
+async def update_training_details(
+    training_id: int,
+    training_type: str,
+    start_at: int,
+    *,
+    capacity: int | None = None,
+    duration_min: int | None = None,
+    level: str | None = None,
+    reminder_enabled: bool | None = None,
+    reminder_offset_min: int | None = None,
+) -> bool:
+    """
+    Меняет занятие, сохраняя записи.
+
+    Параметры со значением ``None`` не меняются — так старые клиенты, которые
+    присылают только название/дату/время, продолжают работать. При переносе
+    или изменении длительности/напоминания сбрасываем уже отправленные
+    напоминания, иначе участники не получат новое время.
+    """
     db = _db()
     async with _lock:
         try:
             async with db.execute(
-                "SELECT start_at, duration_min FROM trainings WHERE id = ? AND deleted_at IS NULL",
+                "SELECT start_at, duration_min, reminder_enabled, reminder_offset_min "
+                "FROM trainings WHERE id = ? AND deleted_at IS NULL",
                 (training_id,),
             ) as cur:
                 previous = await cur.fetchone()
             if previous is None:
                 return False
             changed_time = int(previous["start_at"]) != start_at
+            new_duration = (
+                int(previous["duration_min"]) if duration_min is None else int(duration_min)
+            )
+            changed_duration = new_duration != int(previous["duration_min"])
+            changed_reminder = (
+                reminder_enabled is not None
+                and int(bool(reminder_enabled)) != int(previous["reminder_enabled"])
+            ) or (
+                reminder_offset_min is not None
+                and int(reminder_offset_min) != int(previous["reminder_offset_min"])
+            )
+            reset_reminder = changed_time or changed_duration or changed_reminder
             await db.execute(
                 "UPDATE trainings SET title = ?, training_type = ?, start_at = ?, "
+                "capacity = COALESCE(?, capacity), "
+                "duration_min = COALESCE(?, duration_min), "
+                "level = COALESCE(?, level), "
+                "reminder_enabled = COALESCE(?, reminder_enabled), "
+                "reminder_offset_min = COALESCE(?, reminder_offset_min), "
                 "reminder_sent = CASE WHEN ? THEN 0 ELSE reminder_sent END WHERE id = ?",
-                (training_type, training_type, start_at, int(changed_time), training_id),
+                (
+                    training_type, training_type, start_at,
+                    capacity, duration_min, level,
+                    None if reminder_enabled is None else int(reminder_enabled),
+                    reminder_offset_min, int(reset_reminder), training_id,
+                ),
             )
-            if changed_time:
+            if reset_reminder:
                 await db.execute("DELETE FROM reminder_deliveries WHERE training_id = ?", (training_id,))
+            if changed_time or changed_duration:
                 await db.execute(
                     "UPDATE event_notifications SET delete_at = MIN(?, "
                     "CASE WHEN sent_at > 0 THEN sent_at + 47 * 3600 ELSE ? END) "
                     "WHERE kind = 'training' AND entity_id = ?",
-                    (start_at + int(previous["duration_min"]) * 60 + 14400,
+                    (start_at + new_duration * 60 + 14400,
                      int(time.time()) + 86400, training_id),
                 )
             await db.commit()
@@ -1271,21 +1342,29 @@ async def get_training_with_count(training_id: int) -> aiosqlite.Row | None:
     )
 
 
-async def list_upcoming_trainings(now: int, until: int) -> list[aiosqlite.Row]:
-    """Тренировки в окне [now, until] вместе с числом записавшихся (без удалённых)."""
-    return await _fetchall(
-        """
+async def list_upcoming_trainings(now: int, until: int | None = None) -> list[aiosqlite.Row]:
+    """
+    Предстоящие тренировки вместе с числом записавшихся (без удалённых).
+
+    ``until=None`` — без верхней границы: расписание игрока показывает все
+    будущие занятия, а не только ближайшую неделю. Для ограниченного окна
+    (например, старых клиентов с ``?days=7``) передаётся epoch-граница.
+    """
+    sql = """
         SELECT t.*,
                (SELECT COUNT(*) FROM bookings b
                  WHERE b.training_id = t.id AND b.status = 'booked') AS booked_count,
                EXISTS(SELECT 1 FROM training_tournaments st
                        WHERE st.training_id = t.id AND st.started = 1) AS tournament_started
           FROM trainings t
-         WHERE t.start_at + t.duration_min * 60 > ? AND t.start_at <= ? AND t.deleted_at IS NULL
-         ORDER BY t.start_at ASC
-        """,
-        (now, until),
-    )
+         WHERE t.start_at + t.duration_min * 60 > ? AND t.deleted_at IS NULL
+        """
+    params: list[Any] = [now]
+    if until is not None:
+        sql += " AND t.start_at <= ?"
+        params.append(until)
+    sql += " ORDER BY t.start_at ASC"
+    return await _fetchall(sql, tuple(params))
 
 
 async def list_active_trainings(now: int, owner_id: int) -> list[aiosqlite.Row]:
@@ -1793,6 +1872,45 @@ async def restore_booking(
     return await book_training(
         training_id, user_id, capacity, respect_waitlist=True, moved_to_waitlist=moved_to_waitlist,
     )
+
+
+async def count_booked(training_id: int) -> int:
+    """
+    Сколько мест уже занято: записи и одобренные заявки, ждущие решения.
+
+    Считаем так же, как ``book_training`` и ``_advance_training_waitlist``:
+    иначе уменьшение лимита могло бы сделать группу переполненной.
+    """
+    row = await _fetchone(
+        "SELECT COUNT(*) AS n FROM bookings WHERE training_id = ? AND "
+        "(status = 'booked' OR (status = 'pending' AND position > 0 AND needs_approval = 1))",
+        (training_id,),
+    )
+    return int(row["n"]) if row is not None else 0
+
+
+async def fill_training_waitlist(training_id: int) -> list[int]:
+    """
+    Занимает освободившиеся места из очереди после увеличения лимита.
+
+    Возвращает id игроков, которым нужно отправить уведомление «место
+    освободилось». Цикл ограничен: лимит мест не больше 100, поэтому больше
+    продвижений быть не может.
+    """
+    db = _db()
+    async with _lock:
+        try:
+            promoted: list[int] = []
+            for _ in range(200):
+                user_id = await _advance_training_waitlist(db, training_id)
+                if user_id is None:
+                    break
+                promoted.append(user_id)
+            await db.commit()
+            return promoted
+        except BaseException:
+            await db.rollback()
+            raise
 
 
 # --------------------------------------------------------------------------- #

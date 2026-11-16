@@ -552,3 +552,35 @@ def test_queue_priority_and_transaction_rollback(tmp_path, monkeypatch):
             await db.close()
 
     asyncio.run(scenario())
+
+
+def test_fill_training_waitlist_promotes_queue_and_rolls_back(tmp_path, monkeypatch):
+    async def scenario():
+        await db.connect(str(tmp_path / "fill-waitlist.db"))
+        try:
+            tid = await db.create_training(
+                title="Группа", training_type="Группа",
+                start_at=int(time.time()) + 86400, capacity=1, duration_min=60,
+                reminder_offset_min=60, reminder_enabled=False, created_by=1,
+            )
+            assert await db.book_training(tid, 10, 1) == "booked"
+            assert await db.book_training(tid, 11, 1) == "waitlist"
+            assert await db.count_booked(tid) == 1
+
+            # Увеличили лимит до двух мест — очередь сразу занимает новое.
+            await db._execute("UPDATE trainings SET capacity = 2 WHERE id = ?", (tid,))
+            assert await db.fill_training_waitlist(tid) == [11]
+            assert (await db.get_booking(tid, 11))["status"] == "booked"
+            assert await db.fill_training_waitlist(tid) == []
+
+            async def failure(*args, **kwargs):
+                raise RuntimeError("simulated")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(db, "_advance_training_waitlist", failure)
+                with pytest.raises(RuntimeError, match="simulated"):
+                    await db.fill_training_waitlist(tid)
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())

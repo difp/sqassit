@@ -41,7 +41,7 @@
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     <rect x="3" y="4.5" width="18" height="16" rx="3.5"/><path d="M8 2.8v3.4M16 2.8v3.4M3.2 9.5h17.6"/>
   </svg>
-  <div>На ближайшие 7 дней тренировок нет</div>
+  <div>Предстоящих тренировок нет</div>
 </div>
 
 <div id="schedule-error" class="empty" role="alert" hidden>
@@ -210,7 +210,7 @@
     <div id="onboarding-guide">
       <p class="hint" style="margin:-8px 0 16px">Коротко о главном — это займёт полминуты.</p>
       <ul class="onboarding-list">
-        <li><b>Расписание.</b> Выберите тренировку на 7 дней вперёд и нажмите «Записаться».</li>
+        <li><b>Расписание.</b> Выберите тренировку в расписании и нажмите «Записаться».</li>
         <li><b>Лист ожидания.</b> Если мест нет — встаньте в очередь: когда место освободится, тренер рассмотрит неподтверждённую заявку.</li>
         <li><b>Отмена.</b> Отменить запись можно не позже чем за 4,5 часа до начала.</li>
         <li><b>Тренер.</b> Напишите ему из карточки тренировки или кнопкой «Написать тренеру».</li>
@@ -420,7 +420,7 @@ async function loadSchedule({ background = false, timeout = REQUEST_TIMEOUT_MS }
     if (!cached) document.getElementById('loading').hidden = false;
   }
   try {
-    const data = await api('/api/trainings?days=7', 'GET', null, { timeout });
+    const data = await api('/api/trainings', 'GET', null, { timeout });
     if (request !== scheduleRequest) return;
     cacheWrite('schedule', data.trainings);
     renderSchedule(data.trainings);

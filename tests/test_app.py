@@ -171,6 +171,86 @@ def test_blank_session_token_is_rejected(client):
     ).status_code == 401
 
 
+def test_active_session_slides_expiry(client):
+    """Активная сессия продлевается: пользователь не выпадает через 7 дней."""
+    import sqlite3
+
+    token = client.get("/api/me", headers=PLAYER).headers["x-session-token"]
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    soon = int(time.time()) + 3600
+    with sqlite3.connect(settings.db_path) as conn:
+        conn.execute(
+            "UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?",
+            (soon, token_hash),
+        )
+        conn.commit()
+
+    response = client.get("/api/me", headers={"X-Session-Token": token})
+    assert response.status_code == 200
+    assert "x-session-token" not in response.headers
+
+    with sqlite3.connect(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT expires_at FROM auth_sessions WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+    assert row is not None
+    assert int(row[0]) > int(time.time()) + 6 * 24 * 3600
+
+
+def test_profile_is_refreshed_when_session_and_init_data_are_present(client):
+    token = client.get("/api/me", headers=PLAYER).headers["x-session-token"]
+    renamed = {
+        "X-Session-Token": token,
+        "X-Init-Data": _init({"id": 555, "first_name": "Новое имя", "username": "new"}),
+    }
+    user = client.get("/api/me", headers=renamed).json()["user"]
+    assert user["first_name"] == "Новое имя"
+
+    # Повторный запрос с тем же профилем не должен считаться изменением.
+    again = client.get("/api/me", headers=renamed)
+    assert again.status_code == 200
+    assert again.json()["user"]["first_name"] == "Новое имя"
+
+
+def test_another_account_in_same_webview_replaces_session(client):
+    """Смена Telegram-аккаунта в том же WebView не должна переиспользовать сессию."""
+    first_token = client.get("/api/me", headers=PLAYER).headers["x-session-token"]
+    other_init = _init({"id": 556, "first_name": "Мария"})
+
+    response = client.get(
+        "/api/me",
+        headers={"X-Session-Token": first_token, "X-Init-Data": other_init},
+    )
+    assert response.status_code == 200
+    assert response.json()["user"]["telegram_id"] == 556
+    new_token = response.headers["x-session-token"]
+    assert new_token and new_token != first_token
+
+    # Новая сессия принадлежит уже второму аккаунту.
+    assert client.get(
+        "/api/me", headers={"X-Session-Token": new_token}
+    ).json()["user"]["telegram_id"] == 556
+
+
+def test_schedule_shows_all_future_trainings(client):
+    """По умолчанию расписание не обрезается семидневным окном."""
+    near = _create_training(client, day=2, time_str="10:00")
+    far = _create_training(client, day=120, time_str="11:00")
+
+    all_ids = {
+        t["id"] for t in client.get("/api/trainings", headers=PLAYER).json()["trainings"]
+    }
+    assert {near, far} <= all_ids
+
+    # Параметр days остаётся рабочим для совместимости и отладки.
+    weekly = {
+        t["id"]
+        for t in client.get("/api/trainings?days=7", headers=PLAYER).json()["trainings"]
+    }
+    assert near in weekly
+    assert far not in weekly
+
+
 def test_onboarding_seen_flow(client):
     me = client.get("/api/me", headers=PLAYER).json()["user"]
     assert me["onboarding_seen"] is False
@@ -4602,13 +4682,71 @@ def test_edit_training_handles_no_change_started_and_deleted_race(client, monkey
     async def no_duplicate(*args):
         return None
 
-    async def deleted_during_edit(*args):
+    async def deleted_during_edit(*args, **kwargs):
         return False
 
     monkeypatch.setattr(mainmod.db, "get_training", future)
     monkeypatch.setattr(mainmod.db, "find_duplicate_training", no_duplicate)
     monkeypatch.setattr(mainmod.db, "update_training_details", deleted_during_edit)
     assert client.patch(url, headers=COACH, json=same).status_code == 404
+
+
+def test_edit_training_changes_every_option_and_fills_waitlist(client):
+    """Редактирование принимает те же опции, что и создание тренировки."""
+    import sqlite3
+
+    tid = _create_training(client, day=18, time_str="18:00", capacity=1)
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).json()["status"] == "booked"
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER2).json()["status"] == "waitlist"
+
+    level = TRAINING_LEVELS[0]
+    payload = {
+        **_future(18, "18:00"),
+        "training_type": "Тест-18-18:00",
+        "capacity": 2,
+        "duration_min": 90,
+        "level": level,
+        "reminder_enabled": False,
+        "reminder_offset_min": 120,
+    }
+    response = client.patch(f"/api/coach/trainings/{tid}", headers=COACH, json=payload)
+    assert response.status_code == 200, response.text
+
+    with sqlite3.connect(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT capacity, duration_min, level, reminder_enabled, "
+            "reminder_offset_min FROM trainings WHERE id = ?", (tid,),
+        ).fetchone()
+        waitlisted = conn.execute(
+            "SELECT status FROM bookings WHERE training_id = ? AND user_id = 556",
+            (tid,),
+        ).fetchone()
+    assert row == (2, 90, level, 0, 120)
+    # Увеличенный лимит сразу закрывает очередь, а не ждёт отмены.
+    assert waitlisted is not None and waitlisted[0] == "booked"
+
+
+def test_edit_training_validates_capacity_and_level(client):
+    tid = _create_training(client, day=19, time_str="18:00", capacity=2)
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).status_code == 200
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER2).status_code == 200
+    url = f"/api/coach/trainings/{tid}"
+    base = {**_future(19, "18:00"), "training_type": "Тест-19-18:00"}
+
+    too_small = client.patch(url, headers=COACH, json={**base, "capacity": 1})
+    assert too_small.status_code == 422
+    assert "записанных" in too_small.json()["error"]
+
+    bad_level = client.patch(url, headers=COACH, json={**base, "level": "Космос"})
+    assert bad_level.status_code == 422
+
+    # Те же значения — успешный no-op без лишних уведомлений.
+    unchanged = client.patch(
+        url, headers=COACH,
+        json={**base, "capacity": 2, "duration_min": 60, "level": "",
+              "reminder_enabled": True, "reminder_offset_min": 270},
+    )
+    assert unchanged.status_code == 200
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject", "cancel"])

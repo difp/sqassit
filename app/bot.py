@@ -357,7 +357,7 @@ async def cmd_start(message: Message) -> None:
             await ensure_rules_message(bot, user.id)
         await message.answer(
             f"Привет, {html.escape(user.first_name or 'друг')}!\n\n"
-            "Здесь можно записаться на сквош-тренировки: смотри расписание на 7 дней, "
+            "Здесь можно записаться на сквош-тренировки: смотри всё расписание, "
             "записывайся в один тап и следи за свободными местами.\n\n"
             "Нажми кнопку ниже, чтобы открыть приложение.",
             reply_markup=keyboard,
