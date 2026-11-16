@@ -148,8 +148,12 @@ sudo make xray-update
 - выбирает первую `vless://`-ссылку;
 - атомарно пишет конфиг;
 - проверяет его через `xray run -test`;
-- перезапускает `xray`;
+- перезапускает `xray` **только если конфиг изменился** (принудительно —
+  флагом `--force-restart`);
 - при ошибке оставляет старый конфиг.
+
+Плановый перезапуск Xray рвёт активные соединения Telegram, поэтому таймер
+больше не трогает рабочий процесс, пока провайдер отдаёт тот же конфиг.
 
 Установите таймер (обновление каждые 6 часов и через 2 минуты после загрузки):
 
@@ -163,12 +167,31 @@ systemctl list-timers xray-subscription.timer
 sudo journalctl -u xray-subscription.service -n 50 --no-pager
 ```
 
+Чтобы при загрузке сервера приложение не стартовало раньше прокси, добавьте
+drop-in (он не делает Xray обязательным):
+
+```bash
+sudo mkdir -p /etc/systemd/system/sqassit.service.d
+sudo cp /opt/sqassit/deploy/sqassit-xray.conf \
+  /etc/systemd/system/sqassit.service.d/20-xray.conf
+sudo systemctl daemon-reload
+sudo systemctl restart sqassit
+```
+
 Если subscription вернул несколько ссылок, можно выбрать нужную:
 
 ```bash
 sudo .venv/bin/python scripts/update_xray_config.py \
   --url-file /etc/xray-subscription.url \
   --index 1 --write /usr/local/etc/xray/config.json --restart
+```
+
+Принудительный перезапуск, даже если конфиг не изменился:
+
+```bash
+sudo .venv/bin/python scripts/update_xray_config.py \
+  --url-file /etc/xray-subscription.url \
+  --write /usr/local/etc/xray/config.json --restart --force-restart
 ```
 
 Проверить без записи:

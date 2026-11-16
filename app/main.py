@@ -91,6 +91,9 @@ class _AvatarFileGone(Exception):
 
 _bot_check_cache: tuple[float, bool] = (0.0, False)
 _BOT_CHECK_TTL_SECONDS = 60
+# Если прокси «подвис», get_me может ждать дефолтный таймаут aiogram (десятки
+# секунд). Readiness-проверка должна отвечать быстро и не держать соединение.
+_BOT_CHECK_TIMEOUT_SECONDS = 10
 _background_tasks: set[asyncio.Task] = set()
 
 
@@ -123,8 +126,16 @@ async def _bot_is_ready() -> bool:
     if cached_at and now - cached_at < _BOT_CHECK_TTL_SECONDS:
         return cached_ok
     try:
-        me = await app.state.bot.get_me()
+        me = await asyncio.wait_for(
+            app.state.bot.get_me(), timeout=_BOT_CHECK_TIMEOUT_SECONDS
+        )
         ok = me is not None
+    except TimeoutError:
+        logger.warning(
+            "Проверка Telegram Bot API не уложилась в %s с",
+            _BOT_CHECK_TIMEOUT_SECONDS,
+        )
+        ok = False
     except Exception:
         logger.warning("Проверка Telegram Bot API не прошла", exc_info=True)
         ok = False
@@ -4848,7 +4859,12 @@ async def _download_avatar(
             "Аватарка %s слишком большая: %d байт", telegram_id, len(content)
         )
         raise HTTPException(status_code=502, detail="Аватарка слишком большая.")
-    return shrink_avatar(content, sniff_media_type(content))
+    # Декодирование и ресайз — CPU-работа. На одном uvicorn-воркере она не
+    # должна блокировать event loop: первое открытие тянет 10–20 аватарок,
+    # и синхронный LANCZOS задерживал бы /api/me на сотни миллисекунд.
+    return await asyncio.to_thread(
+        shrink_avatar, content, sniff_media_type(content)
+    )
 
 
 async def _refresh_stale_avatar(

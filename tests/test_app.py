@@ -1736,6 +1736,13 @@ def test_readyz_cache_and_failures(client, monkeypatch):
     mainmod._bot_check_cache = (0.0, False)
     assert client.get("/readyz").status_code == 503
 
+    async def timeout_get_me():
+        raise TimeoutError()
+
+    monkeypatch.setattr(mainmod.app.state.bot, "get_me", timeout_get_me)
+    mainmod._bot_check_cache = (0.0, False)
+    assert client.get("/readyz").status_code == 503
+
     async def db_down():
         return False
 

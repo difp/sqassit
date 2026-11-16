@@ -229,21 +229,28 @@ def _write_atomic(
     validate: bool,
     xray_bin: str,
     owner: tuple[int, int] | None = None,
-) -> bytes | None:
+) -> tuple[bytes | None, bool]:
+    """Пишет конфиг атомарно и сообщает, изменилось ли содержимое.
+
+    Возвращает ``(старые_байты, изменился_ли)``. Если новый JSON совпадает с
+    текущим файлом, файл не перезаписывается: это позволяет таймеру обновления
+    не трогать рабочий конфиг и не перезапускать Xray каждые 6 часов.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     old = path.read_bytes() if path.exists() else None
     old_stat = path.stat() if path.exists() else None
     if validate:
         _validate_config(config, xray_bin)
 
+    new = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if old == new:
+        return old, False
+
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temp_path = Path(temp_name)
     os.close(fd)
     try:
-        temp_path.write_text(
-            json.dumps(config, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        temp_path.write_bytes(new)
         os.chmod(temp_path, 0o600)
         # Xray обычно работает от nobody — конфиг должен быть ему доступен.
         if owner is not None:
@@ -254,7 +261,7 @@ def _write_atomic(
     except Exception:
         temp_path.unlink(missing_ok=True)
         raise
-    return old
+    return old, True
 
 
 def _restart(service: str) -> None:
@@ -303,20 +310,23 @@ def update_once(args: argparse.Namespace) -> int:
         raise SubscriptionError("xray не найден; установите Xray или --no-validate")
 
     owner = _parse_owner(args.owner) if args.owner else _service_owner(args.service)
-    old = _write_atomic(
+    old, changed = _write_atomic(
         args.write,
         config,
         validate=args.validate,
         xray_bin=xray_bin or "xray",
         owner=owner,
     )
-    print(f"config updated: {args.write} ({summary})")
+    if changed:
+        print(f"config updated: {args.write} ({summary})")
+    else:
+        print(f"config unchanged: {args.write} ({summary})")
 
-    if args.restart:
+    if args.restart and (changed or getattr(args, "force_restart", False)):
         try:
             _restart(args.service)
         except SubscriptionError:
-            if old is not None:
+            if changed and old is not None:
                 args.write.write_bytes(old)
                 try:
                     _restart(args.service)
@@ -324,6 +334,10 @@ def update_once(args: argparse.Namespace) -> int:
                     pass
             raise
         print(f"restarted: {args.service}")
+    elif args.restart:
+        # Плановая проверка подписки не должна рвать активные соединения
+        # Telegram, если провайдер вернул тот же самый конфиг.
+        print("restart skipped: config unchanged")
     return 0
 
 
@@ -350,6 +364,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--service", default="xray", help="имя systemd-сервиса")
     parser.add_argument("--restart", action="store_true", help="перезапустить Xray")
+    parser.add_argument(
+        "--force-restart",
+        action="store_true",
+        help="перезапустить Xray даже если конфиг не изменился",
+    )
     parser.add_argument(
         "--no-validate", action="store_true", help="не запускать xray run -test"
     )
