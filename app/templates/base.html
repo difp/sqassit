@@ -1599,6 +1599,7 @@
             'Content-Type': 'application/json',
             'X-Init-Data': currentInitData(),
           };
+          const sentSession = SESSION_TOKEN;
           if (SESSION_TOKEN) headers['X-Session-Token'] = SESSION_TOKEN;
           const apiStartedAt = performance.now();
           const res = await fetch(path, {
@@ -1611,7 +1612,9 @@
           const issuedSession = res.headers.get('X-Session-Token');
           if (issuedSession) storeSessionToken(issuedSession);
           if (res.status === 401) {
-            storeSessionToken('');
+            // Не стираем токен, который параллельный /api/me успел выдать,
+            // пока этот запрос летел со старым.
+            if (SESSION_TOKEN === sentSession) storeSessionToken('');
             // Сохранённая сессия могла истечь, а Telegram выставляет initData
             // не сразу после загрузки страницы (особенно на iOS). Ждём её и
             // один раз повторяем запрос: иначе первое открытие остаётся с

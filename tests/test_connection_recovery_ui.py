@@ -98,3 +98,11 @@ def test_client_timing_is_reported_without_user_data() -> None:
     assert "reportClientTiming('pagehide')" in html
     # Отчёт не должен содержать профиль или initData.
     assert 'initData:' not in html.split("const payload = {", 1)[1].split("};", 1)[0]
+
+
+def test_401_does_not_erase_a_newer_session_token() -> None:
+    html = BASE.read_text()
+
+    # Параллельный /api/me мог выдать новый токен, пока запрос летел со старым.
+    assert "const sentSession = SESSION_TOKEN;" in html
+    assert "if (SESSION_TOKEN === sentSession) storeSessionToken('');" in html
