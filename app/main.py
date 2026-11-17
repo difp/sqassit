@@ -1116,6 +1116,76 @@ async def readyz():
     return {"ok": True}
 
 
+# Тело отчёта о скорости маленькое: всё, что больше, — не наш клиент.
+CLIENT_TIMING_MAX_BYTES = 4096
+
+
+@app.post("/api/client-timing")
+async def api_client_timing(request: Request):
+    """
+    Обезличенные тайминги Mini App.
+
+    Серверные логи знают только время обработки запроса. Клиент присылает,
+    сколько ждал WebView: появление initData, первый экран, длительности API.
+    Это позволяет отличать медленный сервер от медленного устройства/сети,
+    не добавляя в логи идентификаторы пользователя.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > CLIENT_TIMING_MAX_BYTES:
+        return {"ok": False}
+    raw = await request.body()
+    if len(raw) > CLIENT_TIMING_MAX_BYTES:
+        return {"ok": False}
+    try:
+        payload = json.loads(raw or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        return {"ok": False}
+    if not isinstance(payload, dict):
+        return {"ok": False}
+
+    # Пропускаем только короткие скаляры: endpoint не должен превращаться
+    # в канал произвольных данных в логах.
+    safe: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key == "api":
+            continue
+        if not isinstance(key, str) or not key or len(key) > 40:
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            safe[key] = round(float(value), 1)
+        elif isinstance(value, str):
+            safe[key] = value[:60]
+    # Карта «endpoint → количество и максимум, мс» — единственный вложенный
+    # объект, который нам действительно нужен.
+    api_stats = payload.get("api")
+    if isinstance(api_stats, dict):
+        api_safe: dict[str, dict[str, float]] = {}
+        for path, stat in list(api_stats.items())[:30]:
+            if not isinstance(path, str) or not path:
+                continue
+            if not isinstance(stat, dict):
+                continue
+            count = stat.get("n")
+            worst = stat.get("max")
+            if (
+                isinstance(count, (int, float))
+                and not isinstance(count, bool)
+                and isinstance(worst, (int, float))
+                and not isinstance(worst, bool)
+            ):
+                api_safe[path[:40]] = {
+                    "n": int(count),
+                    "max": round(float(worst), 1),
+                }
+        if api_safe:
+            safe["api"] = api_safe
+    client = request.client.host if request.client else "-"
+    logger.info(
+        "client-timing %s %s", client, json.dumps(safe, ensure_ascii=False, sort_keys=True)
+    )
+    return {"ok": True}
+
+
 # --------------------------------------------------------------------------- #
 # API: профиль и настройки
 # --------------------------------------------------------------------------- #

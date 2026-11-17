@@ -5887,3 +5887,55 @@ def test_announcement_skips_joined_players_and_full_match(client, monkeypatch):
     sent.clear()
     client.portal.call(mainmod._notify_new_match, match)
     assert sent == []
+
+
+def test_client_timing_logs_only_durations(client, caplog):
+    payload = {
+        "v": "f134f1a6df34",
+        "pf": "android",
+        "html": 123.4,
+        "init": -1,
+        "api": {"/api/me": {"n": 1, "max": 42}},
+    }
+    with caplog.at_level("INFO", logger="squash"):
+        r = client.post("/api/client-timing", json=payload)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "client-timing" in caplog.text
+    assert "/api/me" in caplog.text
+    # Вложенные объекты, кроме плоской карты чисел, в лог не попадают.
+    assert "telegram_id" not in caplog.text
+
+
+def test_client_timing_rejects_oversized_and_non_object(client):
+    big = client.post("/api/client-timing", content=b"x" * 5000)
+    assert big.status_code == 200 and big.json()["ok"] is False
+    array = client.post("/api/client-timing", json=[1, 2, 3])
+    assert array.status_code == 200 and array.json()["ok"] is False
+    broken = client.post(
+        "/api/client-timing", content=b"{not json", headers={"Content-Type": "application/json"}
+    )
+    assert broken.status_code == 200 and broken.json()["ok"] is False
+
+
+def test_client_timing_ignores_malformed_api_map(client, caplog):
+    payload = {
+        "api": {
+            123: {"n": 1, "max": 2},
+            "": {"n": 1, "max": 2},
+            "/api/ok": "not-a-dict",
+            "/api/bad": {"n": "1", "max": 2},
+            "/api/good": {"n": 2, "max": 41.6},
+        },
+        "": "empty-key",
+        "x" * 41: "long-key",
+    }
+    with caplog.at_level("INFO", logger="squash"):
+        r = client.post("/api/client-timing", json=payload)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "/api/good" in caplog.text
+    assert "/api/bad" not in caplog.text
+
+
+def test_client_timing_rejects_chunked_oversized_body(client):
+    r = client.post("/api/client-timing", content=iter([b"x" * 5000]))
+    assert r.status_code == 200 and r.json()["ok"] is False
