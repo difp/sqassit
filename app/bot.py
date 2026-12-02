@@ -160,6 +160,14 @@ async def send_temporary_notification(
     return sent
 
 
+def _chat_unavailable(exc: Exception) -> bool:
+    """Чат недоступен: удалён, деактивирован или бот заблокирован."""
+    if not isinstance(exc, TelegramBadRequest):
+        return False
+    text = str(exc).lower()
+    return "chat not found" in text or "peer_id_invalid" in text
+
+
 async def ensure_rules_message(
     bot: Bot, chat_id: int, *, create_if_missing: bool = True
 ) -> None:
@@ -185,6 +193,9 @@ async def ensure_rules_message(
                 logger.info("Правила не обновлены %s: бот заблокирован", chat_id)
                 return
             except Exception as exc:
+                if _chat_unavailable(exc):
+                    logger.info("Правила не обновлены %s: чат недоступен", chat_id)
+                    return
                 if "message is not modified" not in str(exc).lower():
                     logger.info("Не удалось обновить правила %s", chat_id, exc_info=True)
                     if isinstance(exc, TelegramBadRequest) and "message to edit not found" in str(exc).lower():
@@ -212,6 +223,9 @@ async def ensure_rules_message(
         except TelegramForbiddenError:
             return
         except Exception as exc:
+            if _chat_unavailable(exc):
+                logger.info("Правила не закреплены %s: чат недоступен", chat_id)
+                return
             pin_gone = (
                 isinstance(exc, TelegramBadRequest)
                 and "message to pin not found" in str(exc).lower()
@@ -231,7 +245,10 @@ async def ensure_rules_message(
                 )
             except TelegramForbiddenError:
                 return
-            except Exception:
+            except Exception as exc:
+                if _chat_unavailable(exc):
+                    logger.info("Новые правила не закреплены %s: чат недоступен", chat_id)
+                    return
                 logger.info("Не удалось закрепить новые правила %s", chat_id, exc_info=True)
     except TelegramForbiddenError:
         # Бот заблокирован или удалён из чата — повторять бессмысленно.
@@ -240,6 +257,8 @@ async def ensure_rules_message(
         # Ожидаемые состояния (чат удалён/деактивирован) — без traceback.
         if "chat not found" in str(exc).lower():
             logger.info("Правила не отправлены %s: чат не найден", chat_id)
+        elif _chat_unavailable(exc):
+            logger.info("Правила не отправлены %s: чат недоступен", chat_id)
         else:
             logger.info("Правила не отправлены %s: %s", chat_id, exc)
     except Exception:

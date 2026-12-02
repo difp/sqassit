@@ -886,6 +886,54 @@ def test_rules_replacement_pin_blocked_is_quiet(monkeypatch, caplog):
     assert "Traceback" not in caplog.text
 
 
+def test_rules_pin_peer_id_invalid_is_quiet(monkeypatch, caplog):
+    """Чат недоступен: pin отвечает PEER_ID_INVALID — без traceback."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def get(*args):
+        return {"message_id": 55, "text": botmod.RULES_TEXT}
+
+    async def save(*args):
+        return None
+
+    class Bot:
+        async def pin_chat_message(self, **kwargs):
+            raise TelegramBadRequest(
+                method=PinChatMessage(chat_id=123, message_id=55),
+                message="Bad Request: PEER_ID_INVALID",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    monkeypatch.setattr(db, "save_event_notification", save)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert "чат недоступен" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_rules_send_peer_id_invalid_is_quiet(monkeypatch, caplog):
+    """Отправка в недоступный чат не должна печатать traceback."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def get(*args):
+        return None
+
+    class Bot:
+        async def send_message(self, *args):
+            raise TelegramBadRequest(
+                method=SendMessage(chat_id=123, text="x"),
+                message="Bad Request: PEER_ID_INVALID",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert "чат недоступен" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
 def test_rules_unexpected_bad_request_logs_without_traceback(monkeypatch, caplog):
     """Bad Request, не связанный с отсутствующим чатом, логируется как info."""
     import logging
