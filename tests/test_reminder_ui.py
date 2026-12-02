@@ -98,11 +98,16 @@ attach(body,app,tab,toast);attach(app,header,main);attach(main,content,sheet);
 doc.body=body;
 const first=node('first'), date=node('date'), time=node('time'), submit=node('submit'), cancel=node('cancel');
 const controls=[first,date,time,submit,cancel];attach(sheet,...controls);
-const form={elements:{training_type:first,date,time}, addEventListener(){}, querySelector(){return submit}};
+const form={elements:{
+  training_type:first, date, time, level:node('level'),
+  capacity:{value:'8'}, duration_min:{value:'60'},
+  reminder_enabled:{checked:true}, rem_hours:{value:'0'}, rem_minutes:{value:'0'},
+}, addEventListener(){}, querySelector(){return submit}};
 sheet.querySelectorAll=selector => selector.includes('input:not') ? controls : [];
-doc.getElementById=id => ({'edit-training-sheet':sheet,'edit-training-form':form,'edit-training-error':error})[id];
+const presets=node('edit-rem-presets');
+doc.getElementById=id => ({'edit-training-sheet':sheet,'edit-training-form':form,'edit-training-error':error,'edit-rem-presets':presets})[id];
 const trigger=node('trigger');
-const ctx={document:doc,TRAININGS:[{id:1,can_manage:true,type:'Тренировка',date:'2026-11-03',time:'19:00'}],trigger};
+const ctx={document:doc,TRAININGS:[{id:1,can_manage:true,type:'Тренировка',date:'2026-11-03',time:'19:00'}],trigger,ensureLevels(){},fillLevelSelect(){}};
 vm.createContext(ctx);vm.runInContext(code,ctx);
 vm.runInContext("openEditTraining('1',trigger)",ctx);
 assert.equal(doc.activeElement,first);
