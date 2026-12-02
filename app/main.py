@@ -26,7 +26,7 @@ from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlencode
 
 import aiosqlite
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import (
     BufferedInputFile,
     InlineKeyboardButton,
@@ -85,8 +85,15 @@ templates.env.globals["asset_version"] = APP_VERSION
 _AVATAR_MAX_BYTES = 10 * 1024 * 1024
 
 
+class _AvatarFileGone(Exception):
+    """Telegram больше не знает этот file_id (фото удалено/устарело)."""
+
+
 _bot_check_cache: tuple[float, bool] = (0.0, False)
 _BOT_CHECK_TTL_SECONDS = 60
+# Если прокси «подвис», get_me может ждать дефолтный таймаут aiogram (десятки
+# секунд). Readiness-проверка должна отвечать быстро и не держать соединение.
+_BOT_CHECK_TIMEOUT_SECONDS = 10
 _background_tasks: set[asyncio.Task] = set()
 
 
@@ -119,8 +126,16 @@ async def _bot_is_ready() -> bool:
     if cached_at and now - cached_at < _BOT_CHECK_TTL_SECONDS:
         return cached_ok
     try:
-        me = await app.state.bot.get_me()
+        me = await asyncio.wait_for(
+            app.state.bot.get_me(), timeout=_BOT_CHECK_TIMEOUT_SECONDS
+        )
         ok = me is not None
+    except TimeoutError:
+        logger.warning(
+            "Проверка Telegram Bot API не уложилась в %s с",
+            _BOT_CHECK_TIMEOUT_SECONDS,
+        )
+        ok = False
     except Exception:
         logger.warning("Проверка Telegram Bot API не прошла", exc_info=True)
         ok = False
@@ -149,8 +164,13 @@ def error_json(message: str, status: int = 400) -> JSONResponse:
 # Аутентификация Web App
 # --------------------------------------------------------------------------- #
 
-async def _authenticate(init_data: str) -> dict[str, Any]:
-    """Проверяет подпись initData и возвращает карточку игрока из БД."""
+def _telegram_user_from_init_data(init_data: str) -> dict[str, Any]:
+    """
+    Проверяет подпись initData и возвращает Telegram-пользователя.
+
+    Здесь только криптография: без обращений к БД. Вызывающий код решает,
+    нужно ли разрешать пользователя в БД (сессия может уже это сделать).
+    """
     try:
         data = validate_init_data(init_data, settings.bot_token)
     except InitDataError as exc:
@@ -158,10 +178,15 @@ async def _authenticate(init_data: str) -> dict[str, Any]:
 
     tg_user = data["user"]
     try:
-        tg_id = int(tg_user["id"])
+        int(tg_user["id"])
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=401, detail="Некорректный telegram_id.") from exc
+    return tg_user
 
+
+async def _ensure_user(tg_user: dict[str, Any]) -> dict[str, Any]:
+    """Создаёт/обновляет карточку по данным Telegram и подмешивает роли."""
+    tg_id = int(tg_user["id"])
     is_owner = tg_id == settings.coach_telegram_id
     is_coach = is_owner or await db.is_coach_id(tg_id)
     username = tg_user.get("username")
@@ -192,31 +217,74 @@ async def _authenticate(init_data: str) -> dict[str, Any]:
     return user
 
 
+async def _authenticate(init_data: str) -> dict[str, Any]:
+    """Проверяет подпись initData и возвращает карточку игрока из БД."""
+    return await _ensure_user(_telegram_user_from_init_data(init_data))
+
+
+async def _apply_telegram_profile(
+    user: dict[str, Any], tg_user: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Обновляет имя/username в уже авторизованной сессии.
+
+    Без этого после первого входа профиль «замерзал» до истечения сессии:
+    смена имени или @username в Telegram не попадала в CRM и модерацию.
+    """
+    username = tg_user.get("username")
+    first_name = tg_user.get("first_name")
+    if user.get("username") == username and user.get("first_name") == first_name:
+        return user
+    await db.upsert_user(
+        telegram_id=int(user["telegram_id"]),
+        username=username,
+        first_name=first_name,
+        is_coach=bool(user.get("is_coach")),
+    )
+    user["username"] = username
+    user["first_name"] = first_name
+    return user
+
+
 def _session_token_hash(token: str) -> str:
     """В БД храним только хэш: утечка базы не даёт готовых bearer-токенов."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 async def _session_user(token: str) -> dict[str, Any] | None:
-    """Возвращает пользователя по серверной сессии или None."""
+    """
+    Возвращает пользователя по серверной сессии или None.
+
+    Сессия читается одним JOIN-запросом вместе с ролью тренера, а её срок
+    продлевается скользяще: активный пользователь не теряет доступ через
+    7 дней и ему не нужно заново открывать мини-приложение из бота.
+    """
     token = (token or "").strip()
     if not token or len(token) > 200:
         return None
     session = await db.get_auth_session(_session_token_hash(token))
     if session is None:
         return None
-    row = await db.get_user(int(session["telegram_id"]))
+    tg_id = int(session["telegram_id"])
+    row = await db.get_user_with_roles(tg_id)
     if row is None:
         # Пользователь удалил профиль — сессия больше не должна работать.
         await db.delete_auth_session(str(session["token_hash"]))
         return None
+
+    now = int(time.time())
+    if int(session["expires_at"]) - now < AUTH_SESSION_TTL_SECONDS // 2:
+        await db.extend_auth_session(
+            str(session["token_hash"]), now + AUTH_SESSION_TTL_SECONDS
+        )
+
     user = dict(row)
-    tg_id = int(user["telegram_id"])
+    user.pop("coach_registered", None)
+    user.pop("coach_is_manager", None)
     is_owner = tg_id == settings.coach_telegram_id
-    is_coach = is_owner or await db.is_coach_id(tg_id)
-    user["is_coach"] = is_coach
+    user["is_coach"] = is_owner or bool(row["coach_registered"])
     user["is_owner"] = is_owner
-    user["is_manager"] = is_owner or await db.is_manager_id(tg_id)
+    user["is_manager"] = is_owner or bool(row["coach_is_manager"])
     return user
 
 
@@ -238,23 +306,37 @@ async def current_user(
     x_session_token: Annotated[str, Header(alias="X-Session-Token")] = "",
 ) -> dict[str, Any]:
     """
-    Авторизация API: свежая initData или серверная сессия.
+    Авторизация API: серверная сессия или initData.
 
     ``initData`` живёт 24 часа и не обновляется в уже открытом WebView.
     Поэтому на bootstrap-запросе ``/api/me`` выдаём непрозрачный токен на
     7 дней; клиент хранит его в sessionStorage и присылает в заголовке.
+
+    Порядок проверок важен для скорости: при живом токене сессии полный
+    профиль читается одним запросом, а initData проверяется только ради
+    свежего имени/username и защиты от смены аккаунта в том же WebView.
     """
-    user: dict[str, Any] | None = None
+    tg_user: dict[str, Any] | None = None
     init_error: HTTPException | None = None
     if x_init_data:
         try:
-            user = await _authenticate(x_init_data)
+            tg_user = _telegram_user_from_init_data(x_init_data)
         except HTTPException as exc:
             init_error = exc
 
-    session_user = await _session_user(x_session_token) if x_session_token else None
-    if user is None:
-        user = session_user
+    user = await _session_user(x_session_token) if x_session_token else None
+    issued_from_init = False
+
+    if tg_user is not None:
+        tg_id = int(tg_user["id"])
+        if user is None or int(user["telegram_id"]) != tg_id:
+            # Нет сессии или в том же WebView открыт другой Telegram-аккаунт:
+            # свежий initData главнее сохранённого токена.
+            user = await _ensure_user(tg_user)
+            issued_from_init = True
+        else:
+            user = await _apply_telegram_profile(user, tg_user)
+
     if user is None:
         if init_error is not None:
             # Причина важна для диагностики: просроченная initData, неверная
@@ -266,7 +348,7 @@ async def current_user(
 
     # Токен выдаём только на bootstrap /api/me: остальные параллельные
     # запросы при открытии приложения ещё не успели его получить.
-    if session_user is None and request.url.path == "/api/me":
+    if issued_from_init and request.url.path == "/api/me":
         await _issue_session(response, int(user["telegram_id"]))
     return user
 
@@ -654,6 +736,12 @@ class TrainingEditIn(BaseModel):
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     time: str = Field(pattern=r"^\d{2}:\d{2}$")
     training_type: str = Field(min_length=1, max_length=100)
+    # Необязательные поля: старые клиенты присылают только название/дату/время.
+    capacity: int | None = Field(default=None, ge=1, le=100)
+    duration_min: int | None = Field(default=None, ge=15, le=600)
+    level: str | None = Field(default=None, max_length=60)
+    reminder_enabled: bool | None = None
+    reminder_offset_min: int | None = Field(default=None, ge=0, le=2880)
 
 
 class TrainingBatchIn(BaseModel):
@@ -1028,6 +1116,76 @@ async def readyz():
     return {"ok": True}
 
 
+# Тело отчёта о скорости маленькое: всё, что больше, — не наш клиент.
+CLIENT_TIMING_MAX_BYTES = 4096
+
+
+@app.post("/api/client-timing")
+async def api_client_timing(request: Request):
+    """
+    Обезличенные тайминги Mini App.
+
+    Серверные логи знают только время обработки запроса. Клиент присылает,
+    сколько ждал WebView: появление initData, первый экран, длительности API.
+    Это позволяет отличать медленный сервер от медленного устройства/сети,
+    не добавляя в логи идентификаторы пользователя.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > CLIENT_TIMING_MAX_BYTES:
+        return {"ok": False}
+    raw = await request.body()
+    if len(raw) > CLIENT_TIMING_MAX_BYTES:
+        return {"ok": False}
+    try:
+        payload = json.loads(raw or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        return {"ok": False}
+    if not isinstance(payload, dict):
+        return {"ok": False}
+
+    # Пропускаем только короткие скаляры: endpoint не должен превращаться
+    # в канал произвольных данных в логах.
+    safe: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key == "api":
+            continue
+        if not isinstance(key, str) or not key or len(key) > 40:
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            safe[key] = round(float(value), 1)
+        elif isinstance(value, str):
+            safe[key] = value[:60]
+    # Карта «endpoint → количество и максимум, мс» — единственный вложенный
+    # объект, который нам действительно нужен.
+    api_stats = payload.get("api")
+    if isinstance(api_stats, dict):
+        api_safe: dict[str, dict[str, float]] = {}
+        for path, stat in list(api_stats.items())[:30]:
+            if not isinstance(path, str) or not path:
+                continue
+            if not isinstance(stat, dict):
+                continue
+            count = stat.get("n")
+            worst = stat.get("max")
+            if (
+                isinstance(count, (int, float))
+                and not isinstance(count, bool)
+                and isinstance(worst, (int, float))
+                and not isinstance(worst, bool)
+            ):
+                api_safe[path[:40]] = {
+                    "n": int(count),
+                    "max": round(float(worst), 1),
+                }
+        if api_safe:
+            safe["api"] = api_safe
+    client = request.client.host if request.client else "-"
+    logger.info(
+        "client-timing %s %s", client, json.dumps(safe, ensure_ascii=False, sort_keys=True)
+    )
+    return {"ok": True}
+
+
 # --------------------------------------------------------------------------- #
 # API: профиль и настройки
 # --------------------------------------------------------------------------- #
@@ -1275,10 +1433,23 @@ async def api_delete_me(
 # --------------------------------------------------------------------------- #
 
 @app.get("/api/trainings")
-async def api_trainings(user: Annotated[dict, Depends(current_user)], days: int = 7):
-    days = max(1, min(days, 31))
+async def api_trainings(
+    user: Annotated[dict, Depends(current_user)],
+    days: int | None = Query(default=None, ge=0, le=3650),
+):
+    """
+    Расписание игрока: все будущие тренировки.
+
+    Параметр ``days`` оставлен для совместимости и ручных проверок: если он
+    задан и больше нуля, возвращается окно в N дней. По умолчанию границы
+    нет — клуб видит всё расписание, а не только ближайшую неделю.
+    """
     now = int(time.time())
-    until = int((datetime.now(tz=settings.timezone) + timedelta(days=days)).timestamp())
+    until = (
+        int((datetime.now(tz=settings.timezone) + timedelta(days=days)).timestamp())
+        if days
+        else None
+    )
     rows = await db.list_upcoming_trainings(now, until)
 
     training_ids = [row["id"] for row in rows]
@@ -1947,20 +2118,69 @@ async def api_edit_training(
     training_type = payload.training_type.strip()
     if not training_type:
         return error_json("Укажите название тренировки", 422)
+    level = payload.level.strip() if payload.level is not None else None
+    if level and level not in TRAINING_LEVELS:
+        return error_json("Неизвестный уровень игры", 422)
+    if payload.capacity is not None:
+        booked = await db.count_booked(training_id)
+        if payload.capacity < booked:
+            return error_json(
+                f"Лимит мест не может быть меньше числа записанных ({booked})", 422
+            )
     start_at = _parse_local_epoch(payload.date, payload.time)
     if start_at <= now:
         return error_json("Нельзя перенести тренировку в прошлое", 400)
     duplicate = await db.find_duplicate_training(start_at, training_type, training["created_by"])
     if duplicate is not None and duplicate["id"] != training_id:
         return error_json("Такая тренировка уже есть в расписании.", 409)
-    if start_at == training["start_at"] and training_type == training["training_type"]:
+
+    changed_time = int(training["start_at"]) != start_at
+    changed_type = training_type != training["training_type"]
+    changed_capacity = (
+        payload.capacity is not None
+        and int(payload.capacity) != int(training["capacity"])
+    )
+    changed_duration = (
+        payload.duration_min is not None
+        and int(payload.duration_min) != int(training["duration_min"])
+    )
+    changed_level = level is not None and level != (training["level"] or "")
+    changed_reminder = (
+        payload.reminder_enabled is not None
+        and bool(payload.reminder_enabled) != bool(training["reminder_enabled"])
+    ) or (
+        payload.reminder_offset_min is not None
+        and int(payload.reminder_offset_min) != int(training["reminder_offset_min"])
+    )
+    if not (
+        changed_time or changed_type or changed_capacity
+        or changed_duration or changed_level or changed_reminder
+    ):
         return {"ok": True}
-    changed_time = start_at != training["start_at"]
-    if not await db.update_training_details(training_id, training_type, start_at):
+
+    if not await db.update_training_details(
+        training_id,
+        training_type,
+        start_at,
+        capacity=payload.capacity,
+        duration_min=payload.duration_min,
+        level=level,
+        reminder_enabled=payload.reminder_enabled,
+        reminder_offset_min=payload.reminder_offset_min,
+    ):
         return error_json("Тренировка не найдена", 404)
     updated = await db.get_training(training_id)
     if updated is not None:
-        _spawn(_notify_training_changed(updated, changed_time))
+        # Длительность тоже меняет «когда» в уведомлениях и статусных карточках.
+        _spawn(_notify_training_changed(updated, changed_time or changed_duration))
+        if (
+            changed_capacity
+            and payload.capacity is not None
+            and payload.capacity > int(training["capacity"])
+        ):
+            # Новые места сразу достаются очереди, а не ждут отмены записи.
+            for user_id in await db.fill_training_waitlist(training_id):
+                _spawn(_notify_promoted(user_id, updated))
     return {"ok": True}
 
 
@@ -4690,6 +4910,13 @@ async def _download_avatar(
         if not file.file_path:
             return None
         buffer = await app.state.bot.download_file(file.file_path)
+    except TelegramBadRequest as exc:
+        # file_id живёт не вечно и перестаёт работать после смены фото или
+        # чистки на стороне Telegram. Это не сбой сервера: вызывающий код
+        # обновит file_id и повторит попытку, иначе каждый <img> получал 502
+        # и клиенты бесконечно повторяли запрос.
+        logger.warning("Telegram не отдал аватарку %s: %s", telegram_id, exc)
+        raise _AvatarFileGone from exc
     except Exception as exc:
         logger.warning("Не удалось скачать аватарку %s", telegram_id, exc_info=True)
         raise HTTPException(status_code=502, detail="Telegram недоступен.") from exc
@@ -4702,7 +4929,50 @@ async def _download_avatar(
             "Аватарка %s слишком большая: %d байт", telegram_id, len(content)
         )
         raise HTTPException(status_code=502, detail="Аватарка слишком большая.")
-    return shrink_avatar(content, sniff_media_type(content))
+    # Декодирование и ресайз — CPU-работа. На одном uvicorn-воркере она не
+    # должна блокировать event loop: первое открытие тянет 10–20 аватарок,
+    # и синхронный LANCZOS задерживал бы /api/me на сотни миллисекунд.
+    return await asyncio.to_thread(
+        shrink_avatar, content, sniff_media_type(content)
+    )
+
+
+async def _refresh_stale_avatar(
+    telegram_id: int, old_version: str
+) -> tuple[tuple[bytes, str] | None, str]:
+    """
+    Обновляет устаревший file_id и пытается скачать фото ещё раз.
+
+    Возвращает ``(файл_или_None, новая_версия)``. Если у пользователя больше
+    нет фото или Telegram не дал рабочий file_id, обе версии (старая ссылка
+    и новая) попадают в negative cache, чтобы клиенты не долбили Telegram
+    повторными запросами. Сетевой сбой Telegram не считается удалением фото:
+    file_id сохраняется, ответ — 502, следующий запрос попробует снова.
+    """
+    store = _avatar_store()
+    refreshed = await bot_module._cache_avatar(app.state.bot, telegram_id)
+    if not refreshed:
+        raise HTTPException(status_code=502, detail="Telegram недоступен.")
+
+    # Старая ссылка уже не оживёт: её версия привязана к битому file_id.
+    store.mark_missing(telegram_id, old_version)
+
+    row = await db.get_user(telegram_id)
+    new_file_id = row["avatar_file_id"] if row is not None else None
+    new_version = avatar_version(settings.bot_token, telegram_id, new_file_id)
+    try:
+        downloaded = await _download_avatar(telegram_id, new_file_id)
+    except _AvatarFileGone:
+        downloaded = None
+    if downloaded is not None:
+        return downloaded, new_version
+
+    # Telegram ответил, но рабочего file_id нет (фото нет или он тоже битый).
+    await db.clear_user_avatar(telegram_id)
+    empty_version = avatar_version(settings.bot_token, telegram_id, None)
+    store.mark_missing(telegram_id, new_version)
+    store.mark_missing(telegram_id, empty_version)
+    return None, empty_version
 
 
 async def _serve_avatar(
@@ -4750,7 +5020,12 @@ async def _serve_avatar(
         async with store.single_flight(telegram_id, version):
             cached = await store.get(telegram_id, version)
             if cached is None:
-                downloaded = await _download_avatar(telegram_id, file_id)
+                try:
+                    downloaded = await _download_avatar(telegram_id, file_id)
+                except _AvatarFileGone:
+                    downloaded, version = await _refresh_stale_avatar(
+                        telegram_id, version
+                    )
                 if downloaded is None:
                     store.mark_missing(telegram_id, version)
                     raise HTTPException(status_code=404, detail="Аватарка недоступна.")

@@ -86,3 +86,106 @@ def test_service_owner_ignores_systemctl_errors(monkeypatch):
         lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=""),
     )
     assert update_xray_config._service_owner("xray") is None
+
+
+CONFIG = {
+    "outbounds": [
+        {
+            "protocol": "vless",
+            "settings": {"vnext": [{"address": "example.com", "port": 443}]},
+            "streamSettings": {"network": "tcp", "security": "tls"},
+        }
+    ]
+}
+
+
+def _args(tmp_path, **overrides):
+    values = {
+        "url": "https://example.com/subscription",
+        "url_file": None,
+        "index": 0,
+        "dry_run": False,
+        "xray": "xray",
+        "validate": False,
+        "owner": None,
+        "service": "xray",
+        "restart": True,
+        "force_restart": False,
+        "write": tmp_path / "config.json",
+        "socks_port": 1080,
+        "timeout": 20,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_write_atomic_does_not_touch_unchanged_file(tmp_path):
+    path = tmp_path / "config.json"
+    old, changed = update_xray_config._write_atomic(
+        path, CONFIG, validate=False, xray_bin="xray"
+    )
+    assert changed is True
+    assert old is None
+    inode = path.stat().st_ino
+
+    old, changed = update_xray_config._write_atomic(
+        path, CONFIG, validate=False, xray_bin="xray"
+    )
+    assert changed is False
+    assert old is not None
+    assert path.stat().st_ino == inode  # файл не перезаписывался
+
+
+def test_subscription_skips_restart_when_config_unchanged(tmp_path, monkeypatch, capsys):
+    restarts = []
+    monkeypatch.setattr(
+        update_xray_config, "read_url", lambda args: "https://example.com/sub"
+    )
+    monkeypatch.setattr(
+        update_xray_config, "fetch_subscription", lambda url, timeout: "raw"
+    )
+    monkeypatch.setattr(
+        update_xray_config, "extract_vless_links", lambda raw: [LINK1]
+    )
+    monkeypatch.setattr(
+        update_xray_config,
+        "build_xray_config",
+        lambda link, socks_port: CONFIG,
+    )
+    monkeypatch.setattr(update_xray_config, "_service_owner", lambda service: None)
+    monkeypatch.setattr(
+        update_xray_config, "_restart", lambda service: restarts.append(service)
+    )
+
+    assert update_xray_config.update_once(_args(tmp_path)) == 0
+    assert restarts == ["xray"]
+
+    assert update_xray_config.update_once(_args(tmp_path)) == 0
+    assert restarts == ["xray"]  # второй запуск не перезапускает Xray
+    assert "config unchanged" in capsys.readouterr().out
+
+
+def test_subscription_force_restart_even_when_unchanged(tmp_path, monkeypatch):
+    restarts = []
+    monkeypatch.setattr(
+        update_xray_config, "read_url", lambda args: "https://example.com/sub"
+    )
+    monkeypatch.setattr(
+        update_xray_config, "fetch_subscription", lambda url, timeout: "raw"
+    )
+    monkeypatch.setattr(
+        update_xray_config, "extract_vless_links", lambda raw: [LINK1]
+    )
+    monkeypatch.setattr(
+        update_xray_config,
+        "build_xray_config",
+        lambda link, socks_port: CONFIG,
+    )
+    monkeypatch.setattr(update_xray_config, "_service_owner", lambda service: None)
+    monkeypatch.setattr(
+        update_xray_config, "_restart", lambda service: restarts.append(service)
+    )
+
+    update_xray_config.update_once(_args(tmp_path))
+    update_xray_config.update_once(_args(tmp_path, force_restart=True))
+    assert restarts == ["xray", "xray"]

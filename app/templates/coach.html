@@ -204,7 +204,35 @@
         <label class="field"><span class="label">Время</span>
           <input class="input" name="time" type="time" required></label>
       </div>
-      <p class="hint">Участники получат уведомление об изменении.</p>
+      <label class="field"><span class="label">Уровень игры</span>
+        <select class="input" name="level" id="edit-level-select">
+          <option value="">Не указан</option>
+        </select></label>
+      <div class="row2">
+        <label class="field"><span class="label">Лимит мест</span>
+          <input class="input" name="capacity" type="number" min="1" max="100" required></label>
+        <label class="field"><span class="label">Длительность, мин</span>
+          <input class="input" name="duration_min" type="number" min="15" max="600"></label>
+      </div>
+      <div class="card card--compact reminder-row">
+        <span class="reminder-row__text">Напоминание игрокам</span>
+        <label class="switch"><input name="reminder_enabled" type="checkbox" aria-label="Напоминание игрокам"><span></span></label>
+      </div>
+      <div class="field">
+        <span class="label">За сколько до старта</span>
+        <div class="hm" style="justify-content:flex-start;gap:14px">
+          <span><input class="input" name="rem_hours" type="number" min="0" max="48" value="4" style="width:74px;min-height:44px;text-align:center;display:inline-block"> ч</span>
+          <span><input class="input" name="rem_minutes" type="number" min="0" max="59" value="30" style="width:74px;min-height:44px;text-align:center;display:inline-block"> мин</span>
+        </div>
+        <div class="chips" id="edit-rem-presets">
+          <button type="button" class="chip" data-edit-preset="60">1 ч</button>
+          <button type="button" class="chip" data-edit-preset="120">2 ч</button>
+          <button type="button" class="chip" data-edit-preset="270">4,5 ч</button>
+          <button type="button" class="chip" data-edit-preset="720">12 ч</button>
+          <button type="button" class="chip" data-edit-preset="1440">24 ч</button>
+        </div>
+      </div>
+      <p class="hint">Участники получат уведомление об изменении. Если увеличить лимит мест, очередь сразу займёт новые места.</p>
       <button type="submit" class="btn btn--primary btn--block">Сохранить</button>
       <button type="button" class="btn btn--block" data-edit-training-close style="margin-top:8px">Отмена</button>
     </form>
@@ -1320,11 +1348,22 @@ function openEditTraining(id, trigger) {
       }
     }
   }
-  editTrainingForm.elements.training_type.value = training.type;
-  editTrainingForm.elements.date.value = training.date;
-  editTrainingForm.elements.time.value = training.time;
+  ensureLevels();
+  const f = editTrainingForm.elements;
+  f.training_type.value = training.type;
+  f.date.value = training.date;
+  f.time.value = training.time;
+  fillLevelSelect(f.level, training.level || '');
+  f.capacity.value = training.capacity;
+  f.duration_min.value = training.duration_min;
+  f.reminder_enabled.checked = Boolean(training.reminder_enabled);
+  const reminderTotal = Math.max(
+    0, Math.min(2880, Number(training.reminder_offset_min) || 0)
+  );
+  f.rem_hours.value = Math.floor(reminderTotal / 60);
+  f.rem_minutes.value = reminderTotal % 60;
   editTrainingSheet.classList.add('is-open');
-  editTrainingForm.elements.training_type.focus();
+  f.training_type.focus();
 }
 function closeEditTraining() {
   editTrainingSheet.classList.remove('is-open');
@@ -1349,14 +1388,35 @@ document.addEventListener('keydown', e => {
 editTrainingForm.addEventListener('submit', async e => {
   e.preventDefault();
   const button = editTrainingForm.querySelector('[type="submit"]');
-  const training_type = editTrainingForm.elements.training_type.value.trim();
+  const f = editTrainingForm.elements;
+  const training_type = f.training_type.value.trim();
   if (!training_type) { toast('Укажите название тренировки'); return; }
+  const capacity = parseInt(f.capacity.value, 10);
+  if (!Number.isFinite(capacity) || capacity < 1) {
+    toast('Укажите лимит мест'); return;
+  }
+  const training = TRAININGS.find(t => String(t.id) === String(editTrainingId));
+  if (training && capacity < (Number(training.booked_count) || 0)) {
+    toast(`Нельзя меньше числа записанных: ${training.booked_count}`);
+    return;
+  }
+  const hours = parseInt(f.rem_hours.value, 10) || 0;
+  const minutes = parseInt(f.rem_minutes.value, 10) || 0;
+  if (hours < 0 || hours > 48 || minutes < 0 || minutes > 59 ||
+      hours * 60 + minutes > 2880) {
+    toast('Напоминание: от 0 минут до 48 часов');
+    return;
+  }
   button.disabled = true;
   editTrainingError.hidden = true;
   editTrainingError.textContent = '';
   try {
     await api(`/api/coach/trainings/${editTrainingId}`, 'PATCH', {
-      training_type, date: editTrainingForm.elements.date.value, time: editTrainingForm.elements.time.value,
+      training_type, date: f.date.value, time: f.time.value,
+      capacity, duration_min: parseInt(f.duration_min.value, 10),
+      level: f.level.value,
+      reminder_enabled: f.reminder_enabled.checked,
+      reminder_offset_min: hours * 60 + minutes,
     });
     closeEditTraining();
     hapticNotify('success');
@@ -1368,6 +1428,14 @@ editTrainingForm.addEventListener('submit', async e => {
     editTrainingError.hidden = false;
     editTrainingError.focus();
   } finally { button.disabled = false; }
+});
+
+document.getElementById('edit-rem-presets').addEventListener('click', ev => {
+  const preset = ev.target.closest('[data-edit-preset]');
+  if (!preset) return;
+  const min = parseInt(preset.getAttribute('data-edit-preset'), 10);
+  editTrainingForm.elements.rem_hours.value = Math.floor(min / 60);
+  editTrainingForm.elements.rem_minutes.value = min % 60;
 });
 
 // ===== Напоминание =====
@@ -1555,12 +1623,28 @@ document.getElementById('apply-send').addEventListener('click', async () => {
 
 // ===== Уровни игры =====
 let LEVELS_LOADED = false;
+let LEVELS = [];
+function fillLevelSelect(sel, value) {
+  if (!sel) return;
+  sel.innerHTML = '<option value="">Не указан</option>' +
+    LEVELS.map(l => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+  if (value) {
+    if (!LEVELS.includes(value)) {
+      // Старое значение могло быть переименовано: не теряем его молча.
+      sel.insertAdjacentHTML('beforeend',
+        `<option value="${esc(value)}">${esc(value)}</option>`);
+    }
+    sel.value = value;
+  }
+}
 async function loadLevels() {
   try {
     const data = await api('/api/levels');
-    const sel = document.getElementById('level-select');
-    sel.innerHTML = '<option value="">Не указан</option>' +
-      data.levels.map(l => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+    LEVELS = data.levels || [];
+    fillLevelSelect(document.getElementById('level-select'),
+      document.getElementById('level-select')?.value || '');
+    fillLevelSelect(document.getElementById('edit-level-select'),
+      document.getElementById('edit-level-select')?.value || '');
     LEVELS_LOADED = true;
   } catch (e) { /* не критично */ }
 }

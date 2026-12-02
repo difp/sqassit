@@ -229,6 +229,10 @@ real_ip_header CF-Connecting-IP;
 
 `sudo nginx -t && sudo systemctl reload nginx`.
 
+> Не переопределяйте `gzip_types` внутри `server {}`: список не дополняет
+> глобальный, а заменяет его. Если забыть `text/javascript`, локальный
+> `telegram-web-app.js` будет отдаваться без сжатия (около 120 КБ вместо ~30 КБ).
+
 > Если меняете ключ `limit_req_zone` (например, с `$binary_remote_addr` на
 > `$request_method`), `nginx -t` проходит, но `reload` молча оставляет старый
 > конфиг: мастер пишет в `error.log` `limit_req "sqassit_api" uses the

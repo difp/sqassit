@@ -121,6 +121,9 @@
       scroll-padding-top: 64px;
       overflow-x: hidden;
       overflow-x: clip; /* не создаёт лишний scroll-container для sticky-шапки */
+      /* Chrome на Android иначе превращает «потянуть вниз» в перезагрузку
+         страницы: в WebView это выглядит как внезапное пустое открытие. */
+      overscroll-behavior-y: none;
       /* Отключаем автоприближение шрифта в Android WebView: иначе текст
          крупнее, чем в макете, и строки ломаются не как на стенде. */
       -webkit-text-size-adjust: 100%;
@@ -1376,6 +1379,72 @@
       } catch (e) { /* приватный режим / заблокированное хранилище */ }
     }
 
+    // ===== Диагностика скорости на реальном устройстве =====
+    // Серверные логи показывают только время обработки. Здесь — сколько ждёт
+    // сам WebView: когда появился initData, когда отрисовалось расписание и
+    // сколько занял каждый API. Данные обезличенные, только длительности.
+    const CLIENT_TIMING = {
+      started: performance.now(),
+      initDataMs: null,
+      loaderMs: null,
+      api: {},
+      sent: false,
+    };
+    function noteApiDuration(path, ms) {
+      const key = String(path).split('?')[0].slice(0, 40);
+      const stat = CLIENT_TIMING.api[key] || (CLIENT_TIMING.api[key] = { n: 0, max: 0 });
+      stat.n += 1;
+      if (ms > stat.max) stat.max = Math.round(ms);
+    }
+    function reportClientTiming(reason) {
+      if (CLIENT_TIMING.sent) return;
+      CLIENT_TIMING.sent = true;
+      try {
+        let nav = {};
+        try {
+          nav = (performance.getEntriesByType('navigation') || [])[0] || {};
+        } catch (e) { /* старые WebView */ }
+        const payload = {
+          v: '{{ asset_version }}',
+          why: String(reason || '').slice(0, 20),
+          pf: String((tg && tg.platform) || '').slice(0, 20),
+          tgv: String((tg && tg.version) || '').slice(0, 20),
+          nt: String(nav.type || '').slice(0, 10),
+          start: (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) ? 1 : 0,
+          html: Math.round(nav.responseEnd || 0),
+          dcl: Math.round(nav.domContentLoadedEventEnd || 0),
+          load: Math.round(nav.loadEventEnd || 0),
+          init: CLIENT_TIMING.initDataMs == null ? -1 : CLIENT_TIMING.initDataMs,
+          loader: CLIENT_TIMING.loaderMs == null ? -1 : CLIENT_TIMING.loaderMs,
+          t: Math.round(performance.now()),
+          sess: SESSION_TOKEN ? 1 : 0,
+          api: CLIENT_TIMING.api,
+        };
+        const body = JSON.stringify(payload);
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon('/api/client-timing',
+            new Blob([body], { type: 'application/json' }));
+        } else {
+          fetch('/api/client-timing', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+            keepalive: true,
+          }).catch(() => {});
+        }
+      } catch (e) { /* диагностика не должна ломать приложение */ }
+    }
+    setTimeout(() => reportClientTiming('timer'), 4000);
+    window.addEventListener('pagehide', () => reportClientTiming('pagehide'));
+    document.addEventListener('visibilitychange', () => {
+      // До первого экрана сворачивание — это ещё не «медленная загрузка»:
+      // не шлём отчёт с нулями раньше времени.
+      if (document.hidden && CLIENT_TIMING.loaderMs != null) {
+        reportClientTiming('hidden');
+      }
+    });
+
+
     function haptic(style) {
       try { tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred(style || 'light'); } catch (e) {}
     }
@@ -1456,16 +1525,45 @@
     } catch (e) {}
 
     function currentInitData() {
-      return (tg && tg.initData) || INIT_DATA;
+      const data = (tg && tg.initData) || INIT_DATA;
+      if (data && CLIENT_TIMING.initDataMs == null) {
+        CLIENT_TIMING.initDataMs = Math.round(performance.now());
+      }
+      return data;
     }
 
-    async function waitForInitData() {
-      if (SESSION_TOKEN || currentInitData() || !tg) return;
-      // В Telegram WebView initData иногда появляется на мгновение позже
-      // первого тика скрипта. Не отправляем заведомо неавторизованные запросы.
-      for (let i = 0; i < 10 && !currentInitData(); i++) {
-        await new Promise(resolve => setTimeout(resolve, 100));
+    // Telegram на части клиентов (особенно iOS) заполняет initData не в
+    // первый тик после загрузки скрипта. Ждём один раз на всю страницу, а не
+    // по секунде перед каждым параллельным запросом: иначе первое открытие
+    // выглядит «медленным», а при пустой initData каждый запрос уходит
+    // заведомо неавторизованным и получает 401.
+    let INIT_DATA_WAIT = null;
+    let INIT_DATA_GAVE_UP = false;
+    // timeoutMs/force нужны для повтора после 401: к этому моменту initData
+    // могла появиться позже первого окна ожидания. Повторно ждать в каждом
+    // обычном запросе нельзя — это те же секунды на пустом месте.
+    function waitForInitData(timeoutMs = 2500, force = false) {
+      if (currentInitData() || !tg) {
+        INIT_DATA_GAVE_UP = false;
+        return Promise.resolve();
       }
+      if (INIT_DATA_GAVE_UP && !force) return Promise.resolve();
+      // Живая сессия авторизует запрос без initData — не тормозим открытие.
+      if (SESSION_TOKEN && !force) return Promise.resolve();
+      if (!INIT_DATA_WAIT) {
+        INIT_DATA_GAVE_UP = false;
+        const step = 100;
+        const attempts = Math.max(1, Math.ceil(timeoutMs / step));
+        INIT_DATA_WAIT = (async () => {
+          for (let i = 0; i < attempts && !currentInitData(); i++) {
+            await new Promise(resolve => setTimeout(resolve, step));
+          }
+        })().finally(() => {
+          INIT_DATA_WAIT = null;
+          if (!currentInitData()) INIT_DATA_GAVE_UP = true;
+        });
+      }
+      return INIT_DATA_WAIT;
     }
 
     const GET_RETRY_DELAYS_MS = [0, 900];
@@ -1490,6 +1588,7 @@
         ? Number(options.timeout)
         : REQUEST_TIMEOUT_MS;
       let lastError;
+      let authRetried = false;
       for (let attempt = 0; attempt < retryDelays.length; attempt++) {
         // Джиттер разводит одновременные повторы после блипа сети.
         if (attempt) await wait(retryDelays[attempt] * (0.7 + Math.random() * 0.6));
@@ -1500,16 +1599,35 @@
             'Content-Type': 'application/json',
             'X-Init-Data': currentInitData(),
           };
+          const sentSession = SESSION_TOKEN;
           if (SESSION_TOKEN) headers['X-Session-Token'] = SESSION_TOKEN;
+          const apiStartedAt = performance.now();
           const res = await fetch(path, {
             method,
             headers,
             body: body ? JSON.stringify(body) : null,
             signal: controller.signal,
           });
+          noteApiDuration(path, performance.now() - apiStartedAt);
           const issuedSession = res.headers.get('X-Session-Token');
           if (issuedSession) storeSessionToken(issuedSession);
-          if (res.status === 401) storeSessionToken('');
+          if (res.status === 401) {
+            // Не стираем токен, который параллельный /api/me успел выдать,
+            // пока этот запрос летел со старым.
+            if (SESSION_TOKEN === sentSession) storeSessionToken('');
+            // Сохранённая сессия могла истечь, а Telegram выставляет initData
+            // не сразу после загрузки страницы (особенно на iOS). Ждём её и
+            // один раз повторяем запрос: иначе первое открытие остаётся с
+            // пустым расписанием до ручного нажатия «Повторить».
+            if (!authRetried && tg) {
+              authRetried = true;
+              await waitForInitData(4000, true);
+              if (currentInitData()) {
+                attempt -= 1;
+                continue;
+              }
+            }
+          }
           let data = {};
           try { data = await res.json(); } catch (e) {}
           if (!res.ok) {
@@ -2265,6 +2383,9 @@
     function hideAppLoader() {
       const loader = document.getElementById('app-loader');
       if (!loader || loader.classList.contains('is-done')) return;
+      if (CLIENT_TIMING.loaderMs == null) {
+        CLIENT_TIMING.loaderMs = Math.round(performance.now());
+      }
       scrollAppToTop();
       loader.classList.add('is-done');
       setTimeout(() => loader.remove(), 350);
@@ -2361,11 +2482,16 @@
           APP.authError = e;
           const authFailed = e && e.status === 401;
           const reason = e && e.data && (e.data.detail || e.data.error);
+          // Пустой initData и просроченная сессия лечатся по-разному: в первом
+          // случае приложение открыто не из Telegram, и перезапуск не поможет.
+          const noAuthData = authFailed && !currentInitData();
           showAuthError(
             authFailed
-              ? (reason
-                  ? 'Не удалось авторизоваться: ' + reason + ' Закройте мини-приложение и откройте его заново.'
-                  : 'Сессия устарела. Закройте мини-приложение и откройте его заново.')
+              ? (noAuthData
+                  ? 'Telegram не передал данные авторизации. Откройте приложение кнопкой «Открыть» в боте — обычная перезагрузка страницы не поможет.'
+                  : (reason
+                      ? 'Не удалось авторизоваться: ' + reason + ' Закройте мини-приложение и откройте его заново.'
+                      : 'Сессия устарела. Закройте мини-приложение и откройте его заново.'))
               : ((e && e.message) || 'Не удалось загрузить профиль.'),
             !authFailed,
             Boolean(authFailed)

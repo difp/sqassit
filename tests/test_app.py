@@ -63,6 +63,11 @@ def client(monkeypatch):
     for suffix in ("", "-wal", "-shm"):
         Path(f"{settings.db_path}{suffix}").unlink(missing_ok=True)
     shutil.rmtree(settings.avatar_cache_dir, ignore_errors=True)
+    # Кэш аватарок живёт в памяти между тестами: сбрасываем и его, иначе
+    # negative cache одного теста протекает в следующий.
+    mainmod.app.state.avatar_cache = avatarsmod.AvatarCache(
+        settings.avatar_cache_dir
+    )
     mainmod._bot_check_cache = (0.0, False)
     mainmod._message_limiter.clear()
     mainmod._apply_limiter.clear()
@@ -169,6 +174,86 @@ def test_blank_session_token_is_rejected(client):
     assert client.get(
         "/api/me", headers={"X-Session-Token": "   "}
     ).status_code == 401
+
+
+def test_active_session_slides_expiry(client):
+    """Активная сессия продлевается: пользователь не выпадает через 7 дней."""
+    import sqlite3
+
+    token = client.get("/api/me", headers=PLAYER).headers["x-session-token"]
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    soon = int(time.time()) + 3600
+    with sqlite3.connect(settings.db_path) as conn:
+        conn.execute(
+            "UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?",
+            (soon, token_hash),
+        )
+        conn.commit()
+
+    response = client.get("/api/me", headers={"X-Session-Token": token})
+    assert response.status_code == 200
+    assert "x-session-token" not in response.headers
+
+    with sqlite3.connect(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT expires_at FROM auth_sessions WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+    assert row is not None
+    assert int(row[0]) > int(time.time()) + 6 * 24 * 3600
+
+
+def test_profile_is_refreshed_when_session_and_init_data_are_present(client):
+    token = client.get("/api/me", headers=PLAYER).headers["x-session-token"]
+    renamed = {
+        "X-Session-Token": token,
+        "X-Init-Data": _init({"id": 555, "first_name": "Новое имя", "username": "new"}),
+    }
+    user = client.get("/api/me", headers=renamed).json()["user"]
+    assert user["first_name"] == "Новое имя"
+
+    # Повторный запрос с тем же профилем не должен считаться изменением.
+    again = client.get("/api/me", headers=renamed)
+    assert again.status_code == 200
+    assert again.json()["user"]["first_name"] == "Новое имя"
+
+
+def test_another_account_in_same_webview_replaces_session(client):
+    """Смена Telegram-аккаунта в том же WebView не должна переиспользовать сессию."""
+    first_token = client.get("/api/me", headers=PLAYER).headers["x-session-token"]
+    other_init = _init({"id": 556, "first_name": "Мария"})
+
+    response = client.get(
+        "/api/me",
+        headers={"X-Session-Token": first_token, "X-Init-Data": other_init},
+    )
+    assert response.status_code == 200
+    assert response.json()["user"]["telegram_id"] == 556
+    new_token = response.headers["x-session-token"]
+    assert new_token and new_token != first_token
+
+    # Новая сессия принадлежит уже второму аккаунту.
+    assert client.get(
+        "/api/me", headers={"X-Session-Token": new_token}
+    ).json()["user"]["telegram_id"] == 556
+
+
+def test_schedule_shows_all_future_trainings(client):
+    """По умолчанию расписание не обрезается семидневным окном."""
+    near = _create_training(client, day=2, time_str="10:00")
+    far = _create_training(client, day=120, time_str="11:00")
+
+    all_ids = {
+        t["id"] for t in client.get("/api/trainings", headers=PLAYER).json()["trainings"]
+    }
+    assert {near, far} <= all_ids
+
+    # Параметр days остаётся рабочим для совместимости и отладки.
+    weekly = {
+        t["id"]
+        for t in client.get("/api/trainings?days=7", headers=PLAYER).json()["trainings"]
+    }
+    assert near in weekly
+    assert far not in weekly
 
 
 def test_onboarding_seen_flow(client):
@@ -1651,6 +1736,13 @@ def test_readyz_cache_and_failures(client, monkeypatch):
     mainmod._bot_check_cache = (0.0, False)
     assert client.get("/readyz").status_code == 503
 
+    async def timeout_get_me():
+        raise TimeoutError()
+
+    monkeypatch.setattr(mainmod.app.state.bot, "get_me", timeout_get_me)
+    mainmod._bot_check_cache = (0.0, False)
+    assert client.get("/readyz").status_code == 503
+
     async def db_down():
         return False
 
@@ -2470,6 +2562,180 @@ def test_avatar_negative_cache_download_and_revalidation(client, monkeypatch):
     assert client.get(
         "/api/avatar/999", params={"token": missing_token}
     ).status_code == 404
+
+
+def test_avatar_stale_file_id_is_refreshed(client, monkeypatch):
+    """Устаревший file_id обновляется, а не превращается в вечный 502."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def refresh(bot, telegram_id):
+        lookups["refresh"] += 1
+        await mainmod.db.set_user_avatar(telegram_id, "fresh-file")
+        return True
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        if file_id == "stale-file":
+            raise TelegramBadRequest(
+                method=GetFile(file_id=file_id),
+                message="Bad Request: wrong file_id or the file is temporarily unavailable",
+            )
+        return SimpleNamespace(file_path="photo.jpg")
+
+    async def download_file(path):
+        return SimpleNamespace(getvalue=lambda: b"\xff\xd8\xfffresh")
+
+    monkeypatch.setattr(botmod, "_cache_avatar", refresh)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+    monkeypatch.setattr(mainmod.app.state.bot, "download_file", download_file)
+
+    stale_url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    response = client.get(stale_url)
+    assert response.status_code == 200
+    assert response.content == b"\xff\xd8\xfffresh"
+    assert lookups["refresh"] == 1
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored == "fresh-file"
+
+    # Следующий рендер уже отдаёт новый URL, и он берётся из кэша.
+    fresh_url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert fresh_url != stale_url
+    assert client.get(fresh_url).status_code == 200
+    calls = lookups["get_file"]
+    assert client.get(fresh_url).status_code == 200
+    assert lookups["get_file"] == calls
+
+
+def test_avatar_stale_file_id_without_photo_is_404(client, monkeypatch):
+    """Если фото больше нет — 404 и negative cache, а не 502 на каждый запрос."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def no_photo(bot, telegram_id):
+        lookups["refresh"] += 1
+        return True
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        raise TelegramBadRequest(
+            method=GetFile(file_id=file_id),
+            message="Bad Request: wrong file_id or the file is temporarily unavailable",
+        )
+
+    monkeypatch.setattr(botmod, "_cache_avatar", no_photo)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+
+    url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert client.get(url).status_code == 404
+    # Старый file_id пробуется ещё раз после обновления и тоже отбит Telegram.
+    assert lookups == {"refresh": 1, "get_file": 2}
+
+    # Negative cache: повторный запрос не идёт в Telegram и не даёт 502.
+    before = dict(lookups)
+    assert client.get(url).status_code == 404
+    assert lookups == before
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored is None
+
+
+def test_avatar_refresh_network_failure_is_502_without_reset(client, monkeypatch):
+    """Сеть недоступна — 502 и file_id сохраняется; следующий запрос повторяет."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def refresh_failed(bot, telegram_id):
+        lookups["refresh"] += 1
+        return False
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        raise TelegramBadRequest(
+            method=GetFile(file_id=file_id),
+            message="Bad Request: wrong file_id or the file is temporarily unavailable",
+        )
+
+    monkeypatch.setattr(botmod, "_cache_avatar", refresh_failed)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+
+    url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert client.get(url).status_code == 502
+    # Сбой сети не кэшируется как «фото удалено»: пробуем снова.
+    assert client.get(url).status_code == 502
+    assert lookups == {"refresh": 2, "get_file": 2}
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored == "stale-file"
+
+
+def test_avatar_stale_file_id_after_refresh_is_404(client, monkeypatch):
+    """Обновлённый file_id тоже оказался битым: 404 без повторов, не 502."""
+    import sqlite3
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetFile
+
+    assert client.get("/api/me", headers=PLAYER2).status_code == 200
+    asyncio.run(mainmod.db.set_user_avatar(556, "stale-file"))
+    lookups = {"refresh": 0, "get_file": 0}
+
+    async def still_stale(bot, telegram_id):
+        lookups["refresh"] += 1
+        await mainmod.db.set_user_avatar(telegram_id, "still-stale")
+        return True
+
+    async def get_file(file_id):
+        lookups["get_file"] += 1
+        raise TelegramBadRequest(
+            method=GetFile(file_id=file_id),
+            message="Bad Request: wrong file_id or the file is temporarily unavailable",
+        )
+
+    monkeypatch.setattr(botmod, "_cache_avatar", still_stale)
+    monkeypatch.setattr(mainmod.app.state.bot, "get_file", get_file)
+
+    url = client.get("/api/me", headers=PLAYER2).json()["user"]["avatar_url"]
+    assert client.get(url).status_code == 404
+    assert lookups == {"refresh": 1, "get_file": 2}
+
+    before = dict(lookups)
+    assert client.get(url).status_code == 404
+    assert lookups == before
+
+    with sqlite3.connect(settings.db_path) as conn:
+        stored = conn.execute(
+            "SELECT avatar_file_id FROM users WHERE telegram_id = 556"
+        ).fetchone()[0]
+    assert stored is None
 
 
 def test_profile_descriptions_allow_450_characters(client):
@@ -4602,13 +4868,71 @@ def test_edit_training_handles_no_change_started_and_deleted_race(client, monkey
     async def no_duplicate(*args):
         return None
 
-    async def deleted_during_edit(*args):
+    async def deleted_during_edit(*args, **kwargs):
         return False
 
     monkeypatch.setattr(mainmod.db, "get_training", future)
     monkeypatch.setattr(mainmod.db, "find_duplicate_training", no_duplicate)
     monkeypatch.setattr(mainmod.db, "update_training_details", deleted_during_edit)
     assert client.patch(url, headers=COACH, json=same).status_code == 404
+
+
+def test_edit_training_changes_every_option_and_fills_waitlist(client):
+    """Редактирование принимает те же опции, что и создание тренировки."""
+    import sqlite3
+
+    tid = _create_training(client, day=18, time_str="18:00", capacity=1)
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).json()["status"] == "booked"
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER2).json()["status"] == "waitlist"
+
+    level = TRAINING_LEVELS[0]
+    payload = {
+        **_future(18, "18:00"),
+        "training_type": "Тест-18-18:00",
+        "capacity": 2,
+        "duration_min": 90,
+        "level": level,
+        "reminder_enabled": False,
+        "reminder_offset_min": 120,
+    }
+    response = client.patch(f"/api/coach/trainings/{tid}", headers=COACH, json=payload)
+    assert response.status_code == 200, response.text
+
+    with sqlite3.connect(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT capacity, duration_min, level, reminder_enabled, "
+            "reminder_offset_min FROM trainings WHERE id = ?", (tid,),
+        ).fetchone()
+        waitlisted = conn.execute(
+            "SELECT status FROM bookings WHERE training_id = ? AND user_id = 556",
+            (tid,),
+        ).fetchone()
+    assert row == (2, 90, level, 0, 120)
+    # Увеличенный лимит сразу закрывает очередь, а не ждёт отмены.
+    assert waitlisted is not None and waitlisted[0] == "booked"
+
+
+def test_edit_training_validates_capacity_and_level(client):
+    tid = _create_training(client, day=19, time_str="18:00", capacity=2)
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).status_code == 200
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER2).status_code == 200
+    url = f"/api/coach/trainings/{tid}"
+    base = {**_future(19, "18:00"), "training_type": "Тест-19-18:00"}
+
+    too_small = client.patch(url, headers=COACH, json={**base, "capacity": 1})
+    assert too_small.status_code == 422
+    assert "записанных" in too_small.json()["error"]
+
+    bad_level = client.patch(url, headers=COACH, json={**base, "level": "Космос"})
+    assert bad_level.status_code == 422
+
+    # Те же значения — успешный no-op без лишних уведомлений.
+    unchanged = client.patch(
+        url, headers=COACH,
+        json={**base, "capacity": 2, "duration_min": 60, "level": "",
+              "reminder_enabled": True, "reminder_offset_min": 270},
+    )
+    assert unchanged.status_code == 200
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject", "cancel"])
@@ -5563,3 +5887,55 @@ def test_announcement_skips_joined_players_and_full_match(client, monkeypatch):
     sent.clear()
     client.portal.call(mainmod._notify_new_match, match)
     assert sent == []
+
+
+def test_client_timing_logs_only_durations(client, caplog):
+    payload = {
+        "v": "f134f1a6df34",
+        "pf": "android",
+        "html": 123.4,
+        "init": -1,
+        "api": {"/api/me": {"n": 1, "max": 42}},
+    }
+    with caplog.at_level("INFO", logger="squash"):
+        r = client.post("/api/client-timing", json=payload)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "client-timing" in caplog.text
+    assert "/api/me" in caplog.text
+    # Вложенные объекты, кроме плоской карты чисел, в лог не попадают.
+    assert "telegram_id" not in caplog.text
+
+
+def test_client_timing_rejects_oversized_and_non_object(client):
+    big = client.post("/api/client-timing", content=b"x" * 5000)
+    assert big.status_code == 200 and big.json()["ok"] is False
+    array = client.post("/api/client-timing", json=[1, 2, 3])
+    assert array.status_code == 200 and array.json()["ok"] is False
+    broken = client.post(
+        "/api/client-timing", content=b"{not json", headers={"Content-Type": "application/json"}
+    )
+    assert broken.status_code == 200 and broken.json()["ok"] is False
+
+
+def test_client_timing_ignores_malformed_api_map(client, caplog):
+    payload = {
+        "api": {
+            123: {"n": 1, "max": 2},
+            "": {"n": 1, "max": 2},
+            "/api/ok": "not-a-dict",
+            "/api/bad": {"n": "1", "max": 2},
+            "/api/good": {"n": 2, "max": 41.6},
+        },
+        "": "empty-key",
+        "x" * 41: "long-key",
+    }
+    with caplog.at_level("INFO", logger="squash"):
+        r = client.post("/api/client-timing", json=payload)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "/api/good" in caplog.text
+    assert "/api/bad" not in caplog.text
+
+
+def test_client_timing_rejects_chunked_oversized_body(client):
+    r = client.post("/api/client-timing", content=iter([b"x" * 5000]))
+    assert r.status_code == 200 and r.json()["ok"] is False

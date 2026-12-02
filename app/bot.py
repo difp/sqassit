@@ -20,7 +20,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import BaseFilter, Command, CommandStart
 from aiogram.types import (
     CallbackQuery,
@@ -160,6 +160,14 @@ async def send_temporary_notification(
     return sent
 
 
+def _chat_unavailable(exc: Exception) -> bool:
+    """Чат недоступен: удалён, деактивирован или бот заблокирован."""
+    if not isinstance(exc, TelegramBadRequest):
+        return False
+    text = str(exc).lower()
+    return "chat not found" in text or "peer_id_invalid" in text
+
+
 async def ensure_rules_message(
     bot: Bot, chat_id: int, *, create_if_missing: bool = True
 ) -> None:
@@ -179,7 +187,15 @@ async def ensure_rules_message(
                 await bot.edit_message_text(
                     text=RULES_TEXT, chat_id=chat_id, message_id=message_id
                 )
+            except TelegramForbiddenError:
+                # Пользователь заблокировал бота: это нормальное состояние,
+                # а не ошибка приложения. Не шумим traceback'ом при старте.
+                logger.info("Правила не обновлены %s: бот заблокирован", chat_id)
+                return
             except Exception as exc:
+                if _chat_unavailable(exc):
+                    logger.info("Правила не обновлены %s: чат недоступен", chat_id)
+                    return
                 if "message is not modified" not in str(exc).lower():
                     logger.info("Не удалось обновить правила %s", chat_id, exc_info=True)
                     if isinstance(exc, TelegramBadRequest) and "message to edit not found" in str(exc).lower():
@@ -204,20 +220,47 @@ async def ensure_rules_message(
                 message_id=message_id,
                 disable_notification=True,
             )
+        except TelegramForbiddenError:
+            return
         except Exception as exc:
-            logger.info("Не удалось закрепить правила %s", chat_id, exc_info=True)
-            if existing_message and isinstance(exc, TelegramBadRequest) and "message to pin not found" in str(exc).lower():
-                sent = await bot.send_message(chat_id, RULES_TEXT)
-                new_id = int(getattr(sent, "message_id", 0) or 0)
-                if not new_id:
+            if _chat_unavailable(exc):
+                logger.info("Правила не закреплены %s: чат недоступен", chat_id)
+                return
+            pin_gone = (
+                isinstance(exc, TelegramBadRequest)
+                and "message to pin not found" in str(exc).lower()
+            )
+            if not (existing_message and pin_gone):
+                logger.info("Не удалось закрепить правила %s", chat_id, exc_info=True)
+                return
+            # Сообщение удалили вручную: отправляем правила заново и закрепляем.
+            sent = await bot.send_message(chat_id, RULES_TEXT)
+            new_id = int(getattr(sent, "message_id", 0) or 0)
+            if not new_id:
+                return
+            await db.save_event_notification("rules", 0, chat_id, 0, new_id, RULES_TEXT)
+            try:
+                await bot.pin_chat_message(
+                    chat_id=chat_id, message_id=new_id, disable_notification=True
+                )
+            except TelegramForbiddenError:
+                return
+            except Exception as exc:
+                if _chat_unavailable(exc):
+                    logger.info("Новые правила не закреплены %s: чат недоступен", chat_id)
                     return
-                await db.save_event_notification("rules", 0, chat_id, 0, new_id, RULES_TEXT)
-                try:
-                    await bot.pin_chat_message(
-                        chat_id=chat_id, message_id=new_id, disable_notification=True
-                    )
-                except Exception:
-                    logger.info("Не удалось закрепить новые правила %s", chat_id, exc_info=True)
+                logger.info("Не удалось закрепить новые правила %s", chat_id, exc_info=True)
+    except TelegramForbiddenError:
+        # Бот заблокирован или удалён из чата — повторять бессмысленно.
+        logger.info("Правила не отправлены %s: бот заблокирован", chat_id)
+    except TelegramBadRequest as exc:
+        # Ожидаемые состояния (чат удалён/деактивирован) — без traceback.
+        if "chat not found" in str(exc).lower():
+            logger.info("Правила не отправлены %s: чат не найден", chat_id)
+        elif _chat_unavailable(exc):
+            logger.info("Правила не отправлены %s: чат недоступен", chat_id)
+        else:
+            logger.info("Правила не отправлены %s: %s", chat_id, exc)
     except Exception:
         logger.info("Не удалось отправить правила %s", chat_id, exc_info=True)
 
@@ -323,16 +366,24 @@ async def cb_legacy_schedule(callback: CallbackQuery) -> None:
             logger.info("Не удалось обновить старое сообщение расписания", exc_info=True)
 
 
-async def _cache_avatar(bot: Bot, user_id: int) -> None:
-    """Кэширует file_id аватарки (файл НЕ скачивается и НЕ пишется на диск)."""
+async def _cache_avatar(bot: Bot, user_id: int) -> bool:
+    """
+    Кэширует file_id аватарки (файл НЕ скачивается и НЕ пишется на диск).
+
+    Возвращает ``True``, если Telegram ответил (даже если фото нет), и
+    ``False`` при сетевой ошибке: вызывающий код не должен принимать сбой
+    за «фото удалено» и сбрасывать рабочий file_id.
+    """
     try:
         photos = await bot.get_user_profile_photos(user_id, limit=1)
         if photos.total_count and photos.photos:
             # Берём самый крупный размер из первого фото.
             file_id = photos.photos[0][-1].file_id
             await db.set_user_avatar(user_id, file_id)
+        return True
     except Exception:  # аватарка — не критичная операция
         logger.warning("Не удалось получить аватарку для %s", user_id, exc_info=True)
+        return False
 
 
 async def cmd_start(message: Message) -> None:
@@ -357,7 +408,7 @@ async def cmd_start(message: Message) -> None:
             await ensure_rules_message(bot, user.id)
         await message.answer(
             f"Привет, {html.escape(user.first_name or 'друг')}!\n\n"
-            "Здесь можно записаться на сквош-тренировки: смотри расписание на 7 дней, "
+            "Здесь можно записаться на сквош-тренировки: смотри всё расписание, "
             "записывайся в один тап и следи за свободными местами.\n\n"
             "Нажми кнопку ниже, чтобы открыть приложение.",
             reply_markup=keyboard,

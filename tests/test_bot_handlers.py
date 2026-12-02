@@ -12,8 +12,8 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import EditMessageText, PinChatMessage
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.methods import EditMessageText, PinChatMessage, SendMessage
 
 from app import bot as botmod
 from app import database as db
@@ -409,7 +409,7 @@ def test_cache_avatar_uses_largest_photo(monkeypatch):
             )
 
     monkeypatch.setattr(db, "set_user_avatar", fake_set_avatar)
-    asyncio.run(botmod._cache_avatar(FakeBot(), 555))
+    assert asyncio.run(botmod._cache_avatar(FakeBot(), 555)) is True
     assert stored == {555: "big"}
 
 
@@ -419,7 +419,7 @@ def test_cache_avatar_swallows_telegram_errors():
         async def get_user_profile_photos(self, user_id, limit=1):
             raise RuntimeError("telegram")
 
-    asyncio.run(botmod._cache_avatar(BrokenBot(), 555))
+    assert asyncio.run(botmod._cache_avatar(BrokenBot(), 555)) is False
 
 
 def test_send_training_reminder_counts_only_delivered(monkeypatch):
@@ -850,6 +850,169 @@ def test_rules_recover_missing_pinned_message(monkeypatch, create_if_missing):
     assert state["record"]["message_id"] == 88
 
 
+def test_rules_replacement_pin_blocked_is_quiet(monkeypatch, caplog):
+    """Повторная попытка закрепить правила упала в Forbidden — молча выходим."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+    sent = []
+
+    async def get(*args):
+        return {"message_id": 55, "text": botmod.RULES_TEXT}
+
+    async def save(*args):
+        return None
+
+    class Bot:
+        async def send_message(self, *args):
+            sent.append(args)
+            return SimpleNamespace(message_id=88)
+
+        async def pin_chat_message(self, **kwargs):
+            if kwargs["message_id"] == 55:
+                raise TelegramBadRequest(
+                    method=PinChatMessage(chat_id=123, message_id=55),
+                    message="message to pin not found",
+                )
+            raise TelegramForbiddenError(
+                method=PinChatMessage(chat_id=123, message_id=88),
+                message="Forbidden: bot was blocked by the user",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    monkeypatch.setattr(db, "save_event_notification", save)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert len(sent) == 1
+    assert "Traceback" not in caplog.text
+
+
+def test_rules_pin_peer_id_invalid_is_quiet(monkeypatch, caplog):
+    """Чат недоступен: pin отвечает PEER_ID_INVALID — без traceback."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def get(*args):
+        return {"message_id": 55, "text": botmod.RULES_TEXT}
+
+    async def save(*args):
+        return None
+
+    class Bot:
+        async def pin_chat_message(self, **kwargs):
+            raise TelegramBadRequest(
+                method=PinChatMessage(chat_id=123, message_id=55),
+                message="Bad Request: PEER_ID_INVALID",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    monkeypatch.setattr(db, "save_event_notification", save)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert "чат недоступен" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_rules_edit_peer_id_invalid_is_quiet(monkeypatch, caplog):
+    """Редактирование правил в недоступном чате не печатает traceback."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def get(*args):
+        return {"message_id": 55, "text": "old"}
+
+    class Bot:
+        async def edit_message_text(self, **kwargs):
+            raise TelegramBadRequest(
+                method=EditMessageText(chat_id=123, message_id=55, text="x"),
+                message="Bad Request: PEER_ID_INVALID",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert "чат недоступен" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_rules_replacement_pin_peer_id_invalid_is_quiet(monkeypatch, caplog):
+    """Повторное закрепление в недоступном чате не печатает traceback."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def get(*args):
+        return {"message_id": 55, "text": botmod.RULES_TEXT}
+
+    async def save(*args):
+        return None
+
+    class Bot:
+        async def send_message(self, *args):
+            return SimpleNamespace(message_id=88)
+
+        async def pin_chat_message(self, **kwargs):
+            if kwargs["message_id"] == 55:
+                raise TelegramBadRequest(
+                    method=PinChatMessage(chat_id=123, message_id=55),
+                    message="message to pin not found",
+                )
+            raise TelegramBadRequest(
+                method=PinChatMessage(chat_id=123, message_id=88),
+                message="Bad Request: PEER_ID_INVALID",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    monkeypatch.setattr(db, "save_event_notification", save)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert "чат недоступен" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_rules_send_peer_id_invalid_is_quiet(monkeypatch, caplog):
+    """Отправка в недоступный чат не должна печатать traceback."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def get(*args):
+        return None
+
+    class Bot:
+        async def send_message(self, *args):
+            raise TelegramBadRequest(
+                method=SendMessage(chat_id=123, text="x"),
+                message="Bad Request: PEER_ID_INVALID",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert "чат недоступен" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_rules_unexpected_bad_request_logs_without_traceback(monkeypatch, caplog):
+    """Bad Request, не связанный с отсутствующим чатом, логируется как info."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def get(*args):
+        return None
+
+    class Bot:
+        async def send_message(self, *args):
+            raise TelegramBadRequest(
+                method=SendMessage(chat_id=123, text="x"),
+                message="Bad Request: chat is deactivated",
+            )
+
+    monkeypatch.setattr(db, "get_event_notification", get)
+    asyncio.run(botmod.ensure_rules_message(Bot(), 123))
+    assert "Правила не отправлены" in caplog.text
+    assert "chat is deactivated" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
 @pytest.mark.parametrize("failure", [TimeoutError("timeout"), TelegramBadRequest(method=PinChatMessage(chat_id=123, message_id=55), message="not enough rights")])
 def test_rules_edit_failure_does_not_create_duplicate(monkeypatch, failure):
     saved = []
@@ -958,6 +1121,87 @@ def test_ensure_rules_for_all_handles_db_error(monkeypatch):
 
     monkeypatch.setattr(db, "list_all_users", broken_users)
     asyncio.run(botmod.ensure_rules_for_all(SimpleNamespace()))
+
+
+def test_ensure_rules_message_quiet_when_bot_blocked(monkeypatch, caplog):
+    """Блокировка бота — штатная ситуация, без Traceback в логах."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.bot")
+
+    async def save(*args):
+        return None
+
+    monkeypatch.setattr(db, "save_event_notification", save)
+
+    async def old_record(*args):
+        return {"message_id": 55, "text": "old"}
+
+    monkeypatch.setattr(db, "get_event_notification", old_record)
+
+    class EditBlocked:
+        async def edit_message_text(self, **kwargs):
+            raise TelegramForbiddenError(
+                method=EditMessageText(chat_id=123, message_id=55, text="x"),
+                message="Forbidden: bot was blocked by the user",
+            )
+
+    asyncio.run(botmod.ensure_rules_message(EditBlocked(), 123))
+    assert "бот заблокирован" in caplog.text or "bot was blocked" in caplog.text
+    assert "Traceback" not in caplog.text
+
+    caplog.clear()
+
+    async def no_record(*args):
+        return None
+
+    monkeypatch.setattr(db, "get_event_notification", no_record)
+
+    class SendBlocked:
+        async def send_message(self, *args):
+            raise TelegramForbiddenError(
+                method=SendMessage(chat_id=123, text="x"),
+                message="Forbidden: bot was blocked by the user",
+            )
+
+    asyncio.run(botmod.ensure_rules_message(SendBlocked(), 123))
+    assert "бот заблокирован" in caplog.text
+    assert "Traceback" not in caplog.text
+
+    caplog.clear()
+
+    async def current_record(*args):
+        return {"message_id": 55, "text": botmod.RULES_TEXT}
+
+    monkeypatch.setattr(db, "get_event_notification", current_record)
+
+    class PinBlocked:
+        async def pin_chat_message(self, **kwargs):
+            raise TelegramForbiddenError(
+                method=PinChatMessage(chat_id=123, message_id=55),
+                message="Forbidden: bot was blocked by the user",
+            )
+
+    asyncio.run(botmod.ensure_rules_message(PinBlocked(), 123))
+    assert "Traceback" not in caplog.text
+
+    caplog.clear()
+
+    async def no_record_again(*args):
+        return None
+
+    monkeypatch.setattr(db, "get_event_notification", no_record_again)
+
+    class ChatGone:
+        async def send_message(self, *args):
+            raise TelegramBadRequest(
+                method=SendMessage(chat_id=123, text="x"),
+                message="Bad Request: chat not found",
+            )
+
+    asyncio.run(botmod.ensure_rules_message(ChatGone(), 123))
+    assert "чат не найден" in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def test_phone_contact_and_command(monkeypatch):

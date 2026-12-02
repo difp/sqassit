@@ -328,3 +328,26 @@ def test_training_reminder_stays_visible_and_edit_control_is_labeled() -> None:
     assert 'role="dialog" aria-modal="true" aria-labelledby="edit-training-title"' in coach
     assert '.reminder-compact {' in base
     assert 'flex-wrap: wrap' in base.split('.reminder-compact {', 1)[1].split('}', 1)[0]
+
+
+def test_edit_training_sheet_offers_all_create_options() -> None:
+    """Редактирование не должно быть беднее создания тренировки."""
+    html = (TEMPLATES / "coach.html").read_text()
+    form = html.split('<form id="edit-training-form">', 1)[1].split("</form>", 1)[0]
+
+    for field in (
+        "training_type", "date", "time", "level", "capacity",
+        "duration_min", "reminder_enabled", "rem_hours", "rem_minutes",
+    ):
+        assert f'name="{field}"' in form, field
+
+    # Значения уходят на сервер вместе с остальными полями.
+    assert "capacity, duration_min: parseInt(f.duration_min.value, 10)" in html
+    assert "reminder_offset_min: hours * 60 + minutes" in html
+
+
+def test_player_schedule_is_not_limited_to_a_week() -> None:
+    html = (TEMPLATES / "index.html").read_text()
+    assert "api('/api/trainings', 'GET'" in html
+    assert "days=7" not in html
+    assert "Предстоящих тренировок нет" in html
