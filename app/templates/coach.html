@@ -402,7 +402,7 @@ let CHAT_BEFORE = null;
 let CHAT_LAST_ID = 0;
 let CHAT_HAS_MORE = false;
 let CHAT_POLL = null;
-let CHAT_PENDING = null;
+const CHAT_OUTBOX = new Map();
 const dateInput = sheet.querySelector('[name="date"]');
 const timeField = dateInput.closest('.row2').querySelectorAll('.field')[1];
 const periodStart = sheet.querySelector('[name="period_start"]');
@@ -715,14 +715,16 @@ function setView(view) {
   // Другой список всегда показываем с начала.
   if (changed) window.scrollTo(0, 0);
 }
-async function loadView() {
+async function loadView(options = {}) {
   const list = document.getElementById('list');
   const cacheName = 'coach:' + VIEW;
   const cached = cacheRead(cacheName);
+  const quiet = Boolean(options && options.quiet);
+  const keepRendered = Boolean(options && options.keepRendered);
   if (cached) {
     TRAININGS = cached;
     renderList();
-  } else {
+  } else if (!keepRendered) {
     list.innerHTML = loaderHtml('Загружаем занятия…');
   }
   const url = VIEW === 'active' ? '/api/coach/trainings'
@@ -738,6 +740,13 @@ async function loadView() {
         TRAININGS.reduce((sum, t) => sum + (t.pending_count || 0), 0));
     }
   } catch (e) {
+    if (quiet && (e.status === 401 || e.status === 403)) {
+      // Ранний параллельный запрос для не-тренера: страница покажет
+      // форму заявки, поэтому молча убираем пустой список.
+      list.innerHTML = '';
+      hideAppLoader();
+      return;
+    }
     hapticNotify('error');
     toast(e.message, { label: 'Повторить', onClick: loadView });
     if (!cached) list.innerHTML = '';
@@ -772,10 +781,95 @@ function restoreListAnchor(anchor) {
 async function refreshKeepingPlace() {
   const anchor = captureListAnchor();
   cacheClear();
-  await loadView();
+  await loadView({ keepRendered: true });
   await HYDRATION;
   restoreListAnchor(anchor);
   requestAnimationFrame(() => restoreListAnchor(anchor));
+}
+
+// Точечно заменяет карточку занятия после действий с участниками:
+// остальные карточки, открытые списки и прокрутка остаются на месте.
+function replaceCoachCard(updated) {
+  if (!updated) return false;
+  const index = TRAININGS.findIndex(t => String(t.id) === String(updated.id));
+  if (index < 0) return false;
+  const card = document.querySelector(`#list [data-coach-card="${updated.id}"]`);
+  if (!card) return false;
+  const anchor = captureListAnchor();
+  TRAININGS[index] = updated;
+  if (VIEW === 'active') {
+    cacheWrite('coach:active', TRAININGS);
+    if (typeof window.setCoachIndicator === 'function') {
+      window.setCoachIndicator(
+        TRAININGS.reduce((sum, t) => sum + (t.pending_count || 0), 0));
+    }
+  }
+  card.outerHTML = activeRow(updated);
+  if (updated._syncing || updated._flash) {
+    flashCard(document.querySelector(`#list [data-coach-card="${updated.id}"]`));
+  }
+  restoreListAnchor(anchor);
+  requestAnimationFrame(() => restoreListAnchor(anchor));
+  return true;
+}
+
+// Мгновенно применяет изменение статуса участника к карточке и возвращает
+// её прежний снимок для отката при ошибке сети.
+function applyParticipantOptimistic(tid, uid, status) {
+  const t = TRAININGS.find(x => String(x.id) === String(tid));
+  if (!t) return null;
+  const previous = JSON.parse(JSON.stringify(t));
+  const next = JSON.parse(JSON.stringify(t));
+  const list = Array.isArray(next.participants) ? next.participants : [];
+  const p = list.find(x => String(x.telegram_id) === String(uid));
+  if (!p) return null;
+  if (status === 'auto') {
+    const booked = list.filter(x => x.status === 'booked').length;
+    p.status = booked < next.capacity ? 'booked' : 'waitlist';
+  } else {
+    p.status = status;
+  }
+  p._syncing = true;
+  next._syncing = true;
+  next.pending_count = list.filter(x => x.status === 'pending').length;
+  next.waitlist_count = list.filter(x => x.status === 'waitlist').length;
+  next.booked_count = list.filter(x => x.status === 'booked').length;
+  if (!replaceCoachCard(next)) return null;
+  return previous;
+}
+
+function syncActiveCoachState() {
+  if (VIEW !== 'active' && VIEW !== 'history') return;
+  cacheWrite('coach:' + VIEW, TRAININGS);
+  if (VIEW === 'active' && typeof window.setCoachIndicator === 'function') {
+    window.setCoachIndicator(
+      TRAININGS.reduce((sum, t) => sum + (t.pending_count || 0), 0));
+  }
+}
+
+// Действия тренера, которые могут пересечься (например, «Вернуть» нажат
+// раньше, чем завершился DELETE): храним промис, чтобы не слать запросы
+// в неверном порядке.
+const COACH_INFLIGHT = new Map();
+function trackCoachAction(key, promise) {
+  const done = promise.then(
+    value => {
+      if (COACH_INFLIGHT.get(key) === done) COACH_INFLIGHT.delete(key);
+      return { ok: true, value };
+    },
+    error => {
+      if (COACH_INFLIGHT.get(key) === done) COACH_INFLIGHT.delete(key);
+      return { ok: false, error };
+    }
+  );
+  COACH_INFLIGHT.set(key, done);
+  return done;
+}
+async function waitCoachAction(key) {
+  const pending = COACH_INFLIGHT.get(key);
+  if (!pending) return true;
+  const result = await pending;
+  return Boolean(result && result.ok);
 }
 function renderList() {
   const list = document.getElementById('list');
@@ -852,7 +946,7 @@ function activeRow(t) {
     t.is_owner ? quickBtn(`data-del="${t.id}"`, 'Удалить', ICON_DEL, true) : '',
   ].join('');
   return `
-  <div class="card">
+  <div class="card" data-coach-card="${t.id}">
     <div class="t-top">
       <div class="t-time-line"><div class="t-time">${esc(t.time)}</div>${trainingLiveIndicator(t)}</div>
       <div class="t-occ"><b>${t.booked_count}</b> из ${t.capacity} мест</div>
@@ -873,9 +967,18 @@ function activeRow(t) {
     ${t.is_owner ? reminderEditor(t) : ''}
     <details class="disclosure" data-pid="${t.id}" open>
       <summary>Участники${pending ? ` · заявок ${pending}` : ''}</summary>
-      <div data-plist="${t.id}"><div class="hint" style="padding:10px 0">Загрузка…</div></div>
+      <div data-plist="${t.id}"${Array.isArray(t.participants) ? ' data-loaded="1"' : ''}>${Array.isArray(t.participants)
+        ? participantsHtml(t.id, t.participants, true)
+        : '<div class="hint" style="padding:10px 0">Загрузка…</div>'}</div>
     </details>
   </div>`;
+}
+
+function participantsHtml(id, list, own) {
+  const rows = list && list.length
+    ? [...list].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending')).map(p => participantRow(id, p, own)).join('')
+    : '<div class="hint" style="padding:10px 0">Пока никто не записан</div>';
+  return rows + bookButton(id);
 }
 
 function historyRow(t) {
@@ -926,11 +1029,8 @@ async function refreshParticipants(id) {
   try {
     const data = await api(`/api/coach/trainings/${id}/participants`);
     const own = VIEW === 'active';
-    const rows = data.participants.length
-      ? [...data.participants].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending')).map(p => participantRow(id, p, own)).join('')
-      : '<div class="hint" style="padding:10px 0">Пока никто не записан</div>';
     // Тренер может записать игрока сам: тот передал просьбу устно.
-    box.innerHTML = rows + bookButton(id);
+    box.innerHTML = participantsHtml(id, data.participants, own);
   } catch (e) {
     box.innerHTML = `<div class="hint" style="padding:10px 0">${esc(e.message)}</div>`;
   }
@@ -955,22 +1055,28 @@ function participantRow(tid, p, own) {
       : p.status === 'pending' ? '<span class="badge badge--warn">Заявка</span>'
         : p.status === 'rejected' ? '<span class="badge badge--muted">Отклонён</span>'
           : '<span class="badge badge--muted">Снят</span>';
+  const disabled = p._syncing ? ' disabled' : '';
   const action = !own ? ''
     : p.status === 'pending'
       ? `<div style="display:flex;gap:6px;flex:none">
-           <button class="btn btn--primary btn--sm" data-papprove="${p.telegram_id}">Одобрить</button>
-           <button class="btn btn--danger btn--sm" data-preject="${p.telegram_id}">Отклонить</button>
+           <button class="btn btn--primary btn--sm" data-papprove="${p.telegram_id}"${disabled}>Одобрить</button>
+           <button class="btn btn--danger btn--sm" data-preject="${p.telegram_id}"${disabled}>Отклонить</button>
          </div>`
       : p.status === 'cancelled'
-        ? `<button class="btn btn--sm" data-prestore="${p.telegram_id}">Вернуть</button>`
+        ? `<button class="btn btn--sm" data-prestore="${p.telegram_id}"${disabled}>Вернуть</button>`
         : p.status === 'rejected' ? ''
-          : `<button class="btn btn--danger btn--sm" data-premove="${p.telegram_id}">Снять</button>`;
+          : `<button class="btn btn--danger btn--sm" data-premove="${p.telegram_id}"${disabled}>Снять</button>`;
   return `
   <div class="p-row" data-ptid="${tid}" data-uid="${p.telegram_id}">
-    <button type="button" class="participant-open" data-profile-token="${esc(p.profile_token || '')}">
+    <button type="button" class="participant-open" data-profile-token="${esc(p.profile_token || '')}"
+      data-profile-name="${esc(p.first_name || '')}"
+      data-profile-avatar="${esc(p.avatar_url || '')}"
+      data-profile-emoji="${esc(p.avatar_emoji || '')}"
+      data-level="${esc(p.skill_level || '')}">
       ${avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)}
       <div style="flex:1;min-width:0">
-        <div class="participant-name" style="font-weight:600;font-size:14px">${esc(p.first_name)}</div>
+        <div class="participant-name" style="font-weight:600;font-size:14px">${esc(p.first_name)}
+          ${p._syncing ? '<span class="spinner spinner--sm" aria-hidden="true"></span>' : ''}</div>
         ${badge}
         ${p.skill_level ? `<div class="hint">${esc(p.skill_level)}</div>` : ''}
       </div>
@@ -981,14 +1087,17 @@ function participantRow(tid, p, own) {
 
 document.getElementById('list').addEventListener('toggle', ev => {
   if (ev.target.tagName === 'DETAILS' && ev.target.dataset.pid && ev.target.open) {
+    const box = ev.target.querySelector('[data-plist]');
+    if (box && box.dataset.loaded === '1') return;
     refreshParticipants(ev.target.dataset.pid);
   }
 }, true);
 
 // ===== Действия по карточкам =====
 document.getElementById('list').addEventListener('click', async (ev) => {
-  const profileToken = ev.target.closest('[data-profile-token]')?.getAttribute('data-profile-token');
-  if (profileToken) { openPlayerProfile(profileToken); return; }
+  const profileEl = ev.target.closest('[data-profile-token]');
+  const profileToken = profileEl?.getAttribute('data-profile-token');
+  if (profileToken) { openPlayerProfile(profileToken, profilePreviewFrom(profileEl)); return; }
   const edit = ev.target.closest('[data-edit-training]')?.getAttribute('data-edit-training');
   if (edit) { openEditTraining(edit, ev.target.closest('[data-edit-training]')); return; }
   const del = ev.target.closest('[data-del]')?.getAttribute('data-del');
@@ -1017,18 +1126,13 @@ document.getElementById('list').addEventListener('click', async (ev) => {
 
   try {
     if (del) {
-      const t = TRAININGS.find(x => x.id == del);
-      const booked = t ? t.booked_count : 0;
-      if (booked > 0 && !confirm(`Снять тренировку? ${booked} записанных это увидят. Её можно вернуть из корзины.`)) return;
-      haptic('medium');
-      await api(`/api/coach/trainings/${del}`, 'DELETE');
-      hapticNotify('success');
-      toast('Тренировка в корзине', { label: 'Вернуть', onClick: () => restoreTraining(del) });
-      await refreshKeepingPlace();
+      haptic('light');
+      await deleteTrainingOptimistic(del);
     } else if (restore) {
       await restoreTraining(restore);
     } else if (purge) {
       if (!confirm('Удалить навсегда? Восстановить будет нельзя.')) return;
+      haptic('light');
       await api(`/api/coach/trainings/${purge}/purge`, 'DELETE');
       hapticNotify('success');
       toast('Удалено навсегда');
@@ -1036,21 +1140,11 @@ document.getElementById('list').addEventListener('click', async (ev) => {
     } else if ((papprove || preject) && row) {
       const uid = papprove || preject, tid = row.dataset.ptid;
       const action = papprove ? 'approve' : 'reject';
-      const result = await api(`/api/coach/trainings/${tid}/participants/${uid}/${action}`, 'POST');
-      hapticNotify('success');
-      toast(action === 'approve'
-        ? (result.status === 'waitlist' ? 'Мест нет — игрок в очереди' : 'Заявка одобрена')
-        : 'Заявка отклонена');
-      await refreshKeepingPlace();
+      await participantDecision(tid, uid, action);
     } else if (premove && row) {
       const uid = premove, tid = row.dataset.ptid;
       const name = row.querySelector('.participant-name')?.textContent || 'Игрок';
-      if (!confirm(`Снять игрока «${name}» с тренировки?`)) return;
-      haptic('medium');
-      await api(`/api/coach/trainings/${tid}/participants/${uid}/cancel`, 'POST');
-      hapticNotify('success');
-      toast('Игрок снят', { label: 'Вернуть', onClick: () => restoreParticipant(tid, uid, name) });
-      await refreshKeepingPlace();
+      await removeParticipant(tid, uid, name);
     } else if (prestore && row) {
       const name = row.querySelector('.participant-name')?.textContent || 'Игрок';
       await restoreParticipant(row.dataset.ptid, prestore, name);
@@ -1061,7 +1155,134 @@ document.getElementById('list').addEventListener('click', async (ev) => {
   }
 });
 
+async function participantDecision(tid, uid, action) {
+  haptic('light');
+  const previous = applyParticipantOptimistic(
+    tid, uid, action === 'approve' ? 'auto' : 'rejected');
+  if (!previous) return;
+  try {
+    const result = await api(`/api/coach/trainings/${tid}/participants/${uid}/${action}`, 'POST');
+    if (!replaceCoachCard(result.training)) await refreshKeepingPlace();
+    if (action === 'approve' && result.status === 'waitlist') {
+      toast('Мест нет — игрок в очереди');
+    }
+  } catch (e) {
+    previous._flash = true;
+    replaceCoachCard(previous);
+    hapticNotify('error');
+    toast('Не удалось. Заявка возвращена', {
+      label: 'Повторить',
+      onClick: () => participantDecision(tid, uid, action),
+    });
+  }
+}
+
+function removeParticipant(tid, uid, name) {
+  haptic('light');
+  const previous = applyParticipantOptimistic(tid, uid, 'cancelled');
+  if (!previous) return Promise.resolve();
+  toast('Игрок снят', { label: 'Вернуть', onClick: () => restoreParticipant(tid, uid, name) });
+  const key = `p:${tid}:${uid}`;
+  const request = api(`/api/coach/trainings/${tid}/participants/${uid}/cancel`, 'POST')
+    .then(result => {
+      if (!replaceCoachCard(result.training)) return refreshKeepingPlace().then(() => result);
+      return result;
+    })
+    .catch(e => {
+      previous._flash = true;
+      replaceCoachCard(previous);
+      hapticNotify('error');
+      toast('Не удалось. Игрок возвращён', {
+        label: 'Повторить',
+        onClick: () => removeParticipant(tid, uid, name),
+      });
+      throw e;
+    });
+  return trackCoachAction(key, request);
+}
+
+const COACH_DELETED = new Map();
+function deleteTrainingOptimistic(id) {
+  const key = String(id);
+  if (COACH_INFLIGHT.has(`t:${key}`)) return Promise.resolve();
+  const index = TRAININGS.findIndex(t => String(t.id) === key);
+  if (index < 0) return Promise.resolve();
+  const item = JSON.parse(JSON.stringify(TRAININGS[index]));
+  const anchor = captureListAnchor();
+  TRAININGS.splice(index, 1);
+  const snapshot = { item, index };
+  COACH_DELETED.set(key, snapshot);
+  setTimeout(() => {
+    if (COACH_DELETED.get(key) === snapshot) COACH_DELETED.delete(key);
+  }, 12000);
+  const card = document.querySelector(`#list [data-coach-card="${id}"]`);
+  if (card) card.remove();
+  if (!TRAININGS.length) renderList();
+  syncActiveCoachState();
+  restoreListAnchor(anchor);
+  toast('Тренировка в корзине', { label: 'Вернуть', onClick: () => restoreTraining(id) });
+  const request = api(`/api/coach/trainings/${id}`, 'DELETE').catch(e => {
+    rollbackDeletedTraining(id);
+    hapticNotify('error');
+    toast('Не удалось удалить. Карточка возвращена', {
+      label: 'Повторить',
+      onClick: () => deleteTrainingOptimistic(id),
+    });
+    throw e;
+  });
+  return trackCoachAction(`t:${key}`, request);
+}
+
+function rollbackDeletedTraining(id) {
+  const key = String(id);
+  const snapshot = COACH_DELETED.get(key);
+  if (!snapshot) return;
+  COACH_DELETED.delete(key);
+  if ((VIEW === 'active' || VIEW === 'history') &&
+      !TRAININGS.some(t => String(t.id) === key)) {
+    const idx = Math.min(Math.max(0, snapshot.index), TRAININGS.length);
+    TRAININGS.splice(idx, 0, snapshot.item);
+    renderList();
+    syncActiveCoachState();
+    flashCard(document.querySelector(`#list [data-coach-card="${id}"]`));
+  }
+}
+
 async function restoreTraining(id) {
+  const key = String(id);
+  if (!await waitCoachAction(`t:${key}`)) return;
+  const snapshot = (VIEW === 'active' || VIEW === 'history')
+    ? COACH_DELETED.get(key) : null;
+  if (snapshot) {
+    COACH_DELETED.delete(key);
+    haptic('light');
+    let optimistic = false;
+    if (!TRAININGS.some(t => String(t.id) === key)) {
+      const idx = Math.min(Math.max(0, snapshot.index), TRAININGS.length);
+      TRAININGS.splice(idx, 0, snapshot.item);
+      renderList();
+      syncActiveCoachState();
+      flashCard(document.querySelector(`#list [data-coach-card="${id}"]`));
+      optimistic = true;
+    }
+    try {
+      await api(`/api/coach/trainings/${id}/restore`, 'POST');
+      hapticNotify('success');
+    } catch (e) {
+      if (optimistic) {
+        TRAININGS = TRAININGS.filter(t => String(t.id) !== key);
+        renderList();
+        syncActiveCoachState();
+      }
+      COACH_DELETED.set(key, snapshot);
+      hapticNotify('error');
+      toast('Не удалось вернуть тренировку', {
+        label: 'Повторить',
+        onClick: () => restoreTraining(id),
+      });
+    }
+    return;
+  }
   try {
     await api(`/api/coach/trainings/${id}/restore`, 'POST');
     hapticNotify('success');
@@ -1070,14 +1291,26 @@ async function restoreTraining(id) {
     setView('active');
   } catch (e) { hapticNotify('error'); toast(e.message); }
 }
+
 async function restoreParticipant(tid, uid, name) {
-  if (!confirm(`Вернуть игрока «${name}» на тренировку? Если мест нет, игрок попадёт в очередь.`)) return;
+  const key = `p:${tid}:${uid}`;
+  if (!await waitCoachAction(key)) return;
+  haptic('light');
+  const previous = applyParticipantOptimistic(tid, uid, 'auto');
+  if (!previous) return;
   try {
     const r = await api(`/api/coach/trainings/${tid}/participants/${uid}/restore`, 'POST');
-    hapticNotify('success');
-    toast(r.status === 'waitlist' ? 'Мест нет — игрок в очереди' : 'Игрок возвращён');
-    await refreshKeepingPlace();
-  } catch (e) { hapticNotify('error'); toast(e.message); }
+    if (!replaceCoachCard(r.training)) await refreshKeepingPlace();
+    if (r.status === 'waitlist') toast('Мест нет — игрок в очереди');
+  } catch (e) {
+    previous._flash = true;
+    replaceCoachCard(previous);
+    hapticNotify('error');
+    toast('Не удалось. Игрок не возвращён', {
+      label: 'Повторить',
+      onClick: () => restoreParticipant(tid, uid, name),
+    });
+  }
 }
 
 // ===== Ручная запись игрока из базы =====
@@ -1248,9 +1481,7 @@ async function addBookPlayer(uid, btn) {
       ? 'Игрок уже записан'
       : res.status === 'booked' ? 'Игрок записан' : 'Мест нет — игрок в очереди');
     closeBookSheet();
-    // Полный перерендер списка сдвигает страницу — возвращаем её на место
-    // после того, как догрузятся участники и высота карточек устоится.
-    await refreshKeepingPlace();
+    if (!replaceCoachCard(res.training)) await refreshKeepingPlace();
   } catch (e) {
     hapticNotify('error');
     toast(e.message);
@@ -1307,13 +1538,15 @@ async function openTournament(id) {
   const btn = document.querySelector(`[data-tournament="${id}"]`);
   if (btn) btn.disabled = true;
   try {
-    // В карточке тренера нет массива участников: имена берём отдельным
-    // запросом, иначе openTournamentRoom получает undefined.
+    const training = TRAININGS.find(t => t.id == id);
+    const preloaded = training && Array.isArray(training.participants)
+      ? training.participants.filter(p => p.status === 'booked').map(p => p.first_name)
+      : null;
     const [d, roster] = await Promise.all([
       api(`/api/trainings/${id}/tournament`),
-      api(`/api/coach/trainings/${id}/participants`),
+      preloaded ? Promise.resolve(null) : api(`/api/coach/trainings/${id}/participants`),
     ]);
-    const names = (roster.participants || [])
+    const names = preloaded || (roster.participants || [])
       .filter(p => p.status === 'booked')
       .map(p => p.first_name);
     await openTrainingTournamentRoom(id, names, d);
@@ -1789,7 +2022,7 @@ async function openCoachChat(userId, name) {
   CHAT_BEFORE = null;
   CHAT_LAST_ID = 0;
   CHAT_HAS_MORE = false;
-  CHAT_PENDING = null;
+  CHAT_OUTBOX.clear();
   document.getElementById('coach-chat-title').textContent = `Чат: ${CHAT_NAME}`;
   coachChatSheet.classList.add('is-open');
   restoreCoachDraft();
@@ -1867,35 +2100,79 @@ document.getElementById('messages-list').addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-chat-user]');
   if (el) openCoachChat(parseInt(el.getAttribute('data-chat-user'), 10), el.getAttribute('data-chat-name') || '');
 });
-document.getElementById('coach-chat-send').addEventListener('click', async () => {
+function refreshChatOutbox(clientId) {
+  const item = CHAT_OUTBOX.get(clientId);
+  if (!item) return;
+  const bubble = findChatBubble(coachChatLog, clientId);
+  if (bubble) bubble.outerHTML = chatBubbleHtml(item);
+}
+async function deliverCoachChat(item) {
+  item.pending = true;
+  item.failed = false;
+  refreshChatOutbox(item.client_id);
+  try {
+    const data = await api(`/api/coach/messages/${item.user_id}`, 'POST', {
+      text: item.text, client_id: item.client_id,
+    });
+    const bubble = findChatBubble(coachChatLog, item.client_id);
+    CHAT_OUTBOX.delete(item.client_id);
+    const sent = {
+      id: data.message_id, from_me: true, text: item.text,
+      created_at: item.created_at, pending: false, failed: false,
+    };
+    if (bubble) {
+      const existing = coachChatLog.querySelector(`[data-message-id="${data.message_id}"]`);
+      if (existing && existing !== bubble) bubble.remove();
+      else bubble.outerHTML = chatBubbleHtml(sent);
+    }
+    CHAT_LAST_ID = Math.max(CHAT_LAST_ID, data.message_id || 0);
+  } catch (e) {
+    item.pending = false;
+    item.failed = true;
+    refreshChatOutbox(item.client_id);
+    hapticNotify('error');
+  }
+}
+document.getElementById('coach-chat-send').addEventListener('click', () => {
   const ta = document.getElementById('coach-chat-text');
   const text = ta.value.trim();
   if (!text || !CHAT_USER) return;
-  if (!CHAT_PENDING || CHAT_PENDING.text !== text) {
-    CHAT_PENDING = { text, client_id: newClientId() };
-  }
-  const btn = document.getElementById('coach-chat-send');
-  btn.disabled = true;
-  btn.textContent = 'Отправка…';
-  try {
-    const data = await api(`/api/coach/messages/${CHAT_USER}`, 'POST', {
-      text, client_id: CHAT_PENDING.client_id,
-    });
-    ta.value = '';
-    CHAT_PENDING = null;
-    saveCoachDraft();
-    if (!data.duplicate) {
-      const empty = coachChatLog.querySelector('.chat-empty');
-      if (empty) empty.remove();
-      coachChatLog.insertAdjacentHTML('beforeend', chatMessagesHtml([
-        { id: data.message_id, from_me: true, text, created_at: Math.floor(Date.now() / 1000) },
-      ], ''));
-      coachChatLog.scrollTop = coachChatLog.scrollHeight;
-      CHAT_LAST_ID = Math.max(CHAT_LAST_ID, data.message_id || 0);
+  const userId = CHAT_USER;
+  ta.value = '';
+  saveCoachDraft();
+  haptic('light');
+  let item = null;
+  for (const pending of CHAT_OUTBOX.values()) {
+    if (pending.failed && pending.text === text && pending.user_id === userId) {
+      item = pending;
+      break;
     }
-    loadMessages();
-  } catch (e) { toast(e.message); }
-  finally { btn.disabled = false; btn.textContent = 'Отправить'; }
+  }
+  if (!item) {
+    item = {
+      client_id: newClientId(),
+      text,
+      user_id: userId,
+      created_at: Math.floor(Date.now() / 1000),
+      from_me: true,
+      pending: true,
+      failed: false,
+    };
+    CHAT_OUTBOX.set(item.client_id, item);
+    const empty = coachChatLog.querySelector('.chat-empty');
+    if (empty) empty.remove();
+    coachChatLog.insertAdjacentHTML('beforeend', chatBubbleHtml(item));
+  }
+  coachChatLog.scrollTop = coachChatLog.scrollHeight;
+  deliverCoachChat(item);
+});
+coachChatLog.addEventListener('click', (ev) => {
+  const retry = ev.target.closest('[data-chat-retry]');
+  if (!retry) return;
+  const item = CHAT_OUTBOX.get(retry.getAttribute('data-chat-retry') || '');
+  if (!item || item.pending) return;
+  haptic('light');
+  deliverCoachChat(item);
 });
 setInterval(() => { if (!document.hidden) loadMessages(); }, 60000);
 document.addEventListener('visibilitychange', () => {
@@ -1926,7 +2203,11 @@ function playerRow(p) {
   return `
   <div class="card">
     <div class="player-head">
-      <button type="button" class="player-open" data-profile-token="${esc(p.profile_token || '')}">
+      <button type="button" class="player-open" data-profile-token="${esc(p.profile_token || '')}"
+        data-profile-name="${esc(p.first_name || 'Игрок')}"
+        data-profile-avatar="${esc(p.avatar_url || '')}"
+        data-profile-emoji="${esc(p.avatar_emoji || '')}"
+        data-level="${esc(p.skill_level || '')}">
         ${avatarHtml(p.first_name, p.avatar_url, false, p.avatar_emoji)}
         <div style="flex:1;min-width:0">
           <div style="font-weight:600">${esc(p.first_name || 'Игрок')}</div>
@@ -2126,8 +2407,9 @@ document.getElementById('players').addEventListener('click', async (ev) => {
     openCoachChat(parseInt(chat.getAttribute('data-chat-user'), 10), chat.getAttribute('data-chat-name') || '');
     return;
   }
-  const profileToken = ev.target.closest('[data-profile-token]')?.getAttribute('data-profile-token');
-  if (profileToken) { openPlayerProfile(profileToken); return; }
+  const profileEl = ev.target.closest('[data-profile-token]');
+  const profileToken = profileEl?.getAttribute('data-profile-token');
+  if (profileToken) { openPlayerProfile(profileToken, profilePreviewFrom(profileEl)); return; }
   const btn = ev.target.closest('[data-save]');
   const id = btn?.getAttribute('data-save');
   if (!id) return;
@@ -2335,6 +2617,9 @@ async function openRequestedTraining() {
 }
 
 // ===== Инициализация по роли =====
+// Список занятий грузим параллельно с /api/me: раньше тренер ждал два
+// последовательных сетевых раунда. Для не-тренера 403 гасится тихо.
+const earlyCoachView = loadView({ quiet: true });
 (async () => {
   await APP.ready;
   const me = APP.me;
@@ -2348,7 +2633,7 @@ async function openRequestedTraining() {
     if (me.is_coach) {
       // Сначала показываем главное — список занятий. Остальные секции
       // догружаем в фоне, не задерживая открытие вкладки.
-      await loadView();
+      await earlyCoachView;
       hideAppLoader();
       await openRequestedTraining();
       await openRequestedChat();

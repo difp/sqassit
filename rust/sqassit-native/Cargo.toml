@@ -1,0 +1,15 @@
+[package]
+name = "sqassit-native"
+version = "0.1.0"
+edition = "2021"
+description = "Native hot-path helpers for SQASSIT (HTML page ETag + gzip bundle)."
+license = "MIT"
+
+[lib]
+name = "sqassit_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
+sha2 = "0.11"
+flate2 = "1.1"

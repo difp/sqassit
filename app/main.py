@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import hmac
 import html
+import importlib
 import json
 import logging
 import re
@@ -79,6 +81,63 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 # Версия в URL критичного для авторизации telegram-web-app.js: семидневный
 # кэш статики не должен оставлять у клиента старый скрипт после релиза.
 templates.env.globals["asset_version"] = APP_VERSION
+
+
+def _load_native():
+    """Опциональный Rust-модуль горячих операций (ETag + gzip для HTML)."""
+    try:
+        return importlib.import_module("sqassit_native")
+    except ImportError:
+        return None
+
+
+_native = _load_native()
+# Кэш отрендеренных HTML-страниц: шаблоны статичны в рамках процесса,
+# поэтому Jinja-рендер, SHA-256 и gzip считаем один раз, а не на каждый запрос.
+_page_cache: dict[tuple[str, bool, str], tuple[bytes, str, bytes]] = {}
+
+
+def _page_bundle(template_name: str) -> tuple[bytes, str, bytes]:
+    key = (template_name, bool(settings.allow_dev_init_data), APP_VERSION)
+    cached = _page_cache.get(key)
+    if cached is None:
+        html_body = templates.env.get_template(template_name).render(
+            allow_dev_init_data=settings.allow_dev_init_data
+        )
+        body = html_body.encode("utf-8")
+        if _native is not None:
+            etag, compressed = _native.etag_and_gzip(body, 6)
+        else:
+            digest = hashlib.sha256(body).hexdigest()[:32]
+            etag = f'"{digest}"'
+            compressed = gzip.compress(body, compresslevel=6)
+        cached = (body, etag, compressed)
+        _page_cache[key] = cached
+    return cached
+
+
+def _html_page_response(request: Request, template_name: str) -> Response:
+    """Отдаёт предсжатый HTML с ETag/304 без перерендера шаблона."""
+    body, etag, compressed = _page_bundle(template_name)
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "no-cache",
+        "Vary": "Accept-Encoding",
+    }
+    if _etag_matches(request.headers.get("if-none-match", ""), etag):
+        return Response(status_code=304, headers=headers)
+    if "gzip" in request.headers.get("accept-encoding", "").lower():
+        headers["Content-Encoding"] = "gzip"
+        return Response(
+            content=compressed,
+            media_type="text/html; charset=utf-8",
+            headers=headers,
+        )
+    return Response(
+        content=body,
+        media_type="text/html; charset=utf-8",
+        headers=headers,
+    )
 
 # Аватарки: диск-кэш создаётся в lifespan. Ограничение на размер одного файла,
 # чтобы повреждённый/подменённый file_id не съел память.
@@ -262,23 +321,18 @@ async def _session_user(token: str) -> dict[str, Any] | None:
     token = (token or "").strip()
     if not token or len(token) > 200:
         return None
-    session = await db.get_auth_session(_session_token_hash(token))
-    if session is None:
-        return None
-    tg_id = int(session["telegram_id"])
-    row = await db.get_user_with_roles(tg_id)
+    token_hash = _session_token_hash(token)
+    row = await db.get_auth_session(token_hash)
     if row is None:
-        # Пользователь удалил профиль — сессия больше не должна работать.
-        await db.delete_auth_session(str(session["token_hash"]))
         return None
+    tg_id = int(row["telegram_id"])
 
     now = int(time.time())
-    if int(session["expires_at"]) - now < AUTH_SESSION_TTL_SECONDS // 2:
-        await db.extend_auth_session(
-            str(session["token_hash"]), now + AUTH_SESSION_TTL_SECONDS
-        )
+    if int(row["expires_at"]) - now < AUTH_SESSION_TTL_SECONDS // 2:
+        await db.extend_auth_session(token_hash, now + AUTH_SESSION_TTL_SECONDS)
 
     user = dict(row)
+    user.pop("expires_at", None)
     user.pop("coach_registered", None)
     user.pop("coach_is_manager", None)
     is_owner = tg_id == settings.coach_telegram_id
@@ -598,6 +652,113 @@ def serialize_coach(row: aiosqlite.Row | None) -> dict[str, Any] | None:
 def sanitize_bio(value: str) -> str:
     """Обрезает текст профиля (био тренера или «о себе» игрока)."""
     return (value or "").strip()[:450]
+
+
+def _serialize_coach_participant(row: aiosqlite.Row) -> dict[str, Any]:
+    """Участник занятия для панели тренера (включая служебные поля)."""
+    return {
+        **participant_identity(row),
+        "telegram_id": row["telegram_id"],
+        "username": username_for_viewer(row, coach_view=True),
+        "username_visible": bool(row["show_username"]),
+        "about": row["about"] or "",
+        "status": row["status"],
+        "needs_approval": bool(row["needs_approval"]),
+        "skill_level": row["skill_level"] or "",
+    }
+
+
+def _training_card(
+    row: aiosqlite.Row,
+    participants: list[aiosqlite.Row],
+    my_status: str | None,
+    viewer_id: int,
+    coach_row: aiosqlite.Row | None,
+) -> dict[str, Any]:
+    """Карточка занятия для игрока (расписание и точечные ответы book/cancel)."""
+    item = serialize_training(row, viewer_id=viewer_id)
+    item["coach"] = serialize_coach(coach_row)
+    item["tournament_started"] = bool(_row_value(row, "tournament_started", False))
+    item["participants"] = [
+        {**serialize_participant(p), "is_me": p["telegram_id"] == viewer_id}
+        for p in participants
+        if _row_status(p) == "booked"
+    ]
+    item["waitlist_count"] = sum(
+        1 for p in participants if p["status"] == "waitlist"
+    )
+    if my_status == "booked":
+        item["is_booked"] = True
+    elif my_status == "waitlist":
+        item["is_waitlisted"] = True
+    elif my_status == "pending":
+        item["is_pending"] = True
+    return item
+
+
+async def _single_training_card(training_id: int, viewer_id: int) -> dict[str, Any]:
+    """Актуальная карточка занятия после записи/отмены — без перезагрузки всего расписания."""
+    row = await db.get_training_with_count(training_id)
+    assert row is not None
+    participants_by_training = await db.get_participants_for_trainings([training_id])
+    booking = await db.get_booking(training_id, viewer_id)
+    creator = row["created_by"]
+    coach_row = await db.get_user(creator) if creator is not None else None
+    my_status = booking["status"] if booking is not None else None
+    return _training_card(
+        row,
+        participants_by_training.get(training_id, []),
+        my_status,
+        viewer_id,
+        coach_row,
+    )
+
+
+def _coach_training_item(
+    row: aiosqlite.Row,
+    coach_id: int,
+    participants: list[aiosqlite.Row],
+    coauthor_ids: set[int],
+) -> dict[str, Any]:
+    """Карточка занятия для панели тренера (список и точечные ответы)."""
+    item = serialize_training(row, viewer_id=coach_id)
+    item["is_owner"] = row["created_by"] == coach_id
+    item["can_manage"] = row["created_by"] == coach_id or row["id"] in coauthor_ids
+    item["pending_count"] = sum(
+        1 for p in participants if _row_status(p) == "pending"
+    )
+    item["waitlist_count"] = sum(
+        1 for p in participants if _row_status(p) == "waitlist"
+    )
+    # Участники уже загружены одним запросом: фронтенд не делает
+    # отдельный запрос на каждую раскрытую карточку.
+    item["participants"] = [_serialize_coach_participant(p) for p in participants]
+    return item
+
+
+async def _coach_training_snapshot(
+    training_id: int, coach_id: int
+) -> dict[str, Any]:
+    """Актуальная карточка занятия после действия тренера с участником."""
+    row = await db.get_training_with_count(training_id)
+    assert row is not None
+    participants = await db.get_participants_full(training_id)
+    coauthor_ids = await db.list_coauthor_event_ids(
+        "training", coach_id, [training_id]
+    )
+    return _coach_training_item(row, coach_id, participants, coauthor_ids)
+
+
+async def _match_snapshot(match_id: int, viewer_id: int) -> dict[str, Any]:
+    """Актуальная карточка матча для точечного обновления на клиенте."""
+    row = await db.get_match(match_id)
+    assert row is not None
+    players = await db.get_match_players(match_id)
+    creator = await db.get_user(row["created_by"]) if row["created_by"] is not None else None
+    coauthor_ids = await db.list_coauthor_event_ids("match", viewer_id, [match_id])
+    return serialize_match(
+        row, players, creator, viewer_id, match_id in coauthor_ids
+    )
 
 
 async def _peer_coach_info(peer_id: int) -> dict[str, Any]:
@@ -1033,24 +1194,6 @@ async def security_headers(request: Request, call_next):
         response.headers.setdefault("Cache-Control", "public, max-age=604800")
     elif path in {"/", "/coach", "/match", "/match/create"}:
         response.headers["Cache-Control"] = "no-cache"
-        # ETag по содержимому: WebView переиспользует HTML без повторной
-        # передачи 150–200 КБ, но всегда получает свежую версию после релиза.
-        body = (
-            b"".join([chunk async for chunk in response.body_iterator])
-            if hasattr(response, "body_iterator")
-            else response.body
-        )
-        etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
-        headers = dict(response.headers)
-        headers["ETag"] = etag
-        if _etag_matches(request.headers.get("if-none-match", ""), etag):
-            return Response(status_code=304, headers=headers)
-        return Response(
-            content=body,
-            status_code=response.status_code,
-            headers=headers,
-            media_type=response.media_type,
-        )
     elif path == "/tabs":
         # Турнирная сборка — тоже HTML; не даём WebView закэшировать старую
         # версию после деплоя. ETag у FileResponse уже есть свой.
@@ -1064,16 +1207,12 @@ async def security_headers(request: Request, call_next):
 
 @app.get("/", response_class=HTMLResponse)
 async def page_player(request: Request):
-    return templates.TemplateResponse(
-        request, "index.html", {"allow_dev_init_data": settings.allow_dev_init_data}
-    )
+    return _html_page_response(request, "index.html")
 
 
 @app.get("/coach", response_class=HTMLResponse)
 async def page_coach(request: Request):
-    return templates.TemplateResponse(
-        request, "coach.html", {"allow_dev_init_data": settings.allow_dev_init_data}
-    )
+    return _html_page_response(request, "coach.html")
 
 
 @app.get("/tabs")
@@ -1088,16 +1227,12 @@ async def page_tabs():
 
 @app.get("/match", response_class=HTMLResponse)
 async def page_match(request: Request):
-    return templates.TemplateResponse(
-        request, "match.html", {"allow_dev_init_data": settings.allow_dev_init_data}
-    )
+    return _html_page_response(request, "match.html")
 
 
 @app.get("/match/create", response_class=HTMLResponse)
 async def page_match_create(request: Request):
-    return templates.TemplateResponse(
-        request, "match_inline_create.html", {"allow_dev_init_data": settings.allow_dev_init_data}
-    )
+    return _html_page_response(request, "match_inline_create.html")
 
 
 @app.get("/healthz")
@@ -1205,8 +1340,13 @@ async def api_me(user: Annotated[dict, Depends(current_user)]):
             "notify_matches": bool(user["notify_matches"]),
             "notify_trainings": bool(user["notify_trainings"]),
             "notify_messages": bool(user["notify_messages"]),
+            # В обычном режиме используем тот же публичный токен, что и в
+            # карточках: браузер не скачивает свою аватарку дважды. В режиме
+            # «животное» публичная ссылка скрыта, поэтому нужен real-токен.
             "avatar_url": _avatar_url(
-                user["telegram_id"], real=True, file_id=_row_file_id(user)
+                user["telegram_id"],
+                real=(user["display_mode"] or "name") == "animal",
+                file_id=_row_file_id(user),
             ),
             "about": user["about"] or "",
             "display_mode": user["display_mode"] or "name",
@@ -1456,36 +1596,22 @@ async def api_trainings(
     participants_by_training = await db.get_participants_for_trainings(training_ids)
     my_bookings = await db.get_bookings_for_user(user["telegram_id"], training_ids)
 
-    # У каждого занятия свой тренер — берём по создателю (created_by).
-    coach_cache: dict[Any, dict[str, Any] | None] = {}
-    result = []
-    for row in rows:
-        creator = row["created_by"]
-        if creator not in coach_cache:
-            coach_cache[creator] = serialize_coach(
-                await db.get_user(creator) if creator is not None else None
-            )
-        item = serialize_training(row, viewer_id=user["telegram_id"])
-        item["coach"] = coach_cache[creator]
-        item["tournament_started"] = bool(_row_value(row, "tournament_started", False))
-        participants = participants_by_training.get(row["id"], [])
-        item["participants"] = [
-            {**serialize_participant(p), "is_me": p["telegram_id"] == user["telegram_id"]}
-            for p in participants
-            if _row_status(p) == "booked"
-        ]
-        item["waitlist_count"] = sum(
-            1 for p in participants if p["status"] == "waitlist"
+    # У каждого занятия свой тренер — берём по создателю (created_by)
+    # одним запросом на всех, без N+1.
+    creator_ids = sorted(
+        {int(row["created_by"]) for row in rows if row["created_by"] is not None}
+    )
+    coach_rows = await db.get_users_by_ids(creator_ids)
+    result = [
+        _training_card(
+            row,
+            participants_by_training.get(row["id"], []),
+            my_bookings.get(row["id"]),
+            user["telegram_id"],
+            coach_rows.get(row["created_by"]),
         )
-        # Статус текущего пользователя.
-        my_status = my_bookings.get(row["id"])
-        if my_status == "booked":
-            item["is_booked"] = True
-        elif my_status == "waitlist":
-            item["is_waitlisted"] = True
-        elif my_status == "pending":
-            item["is_pending"] = True
-        result.append(item)
+        for row in rows
+    ]
     return {"ok": True, "trainings": result}
 
 
@@ -1654,7 +1780,12 @@ async def api_book(training_id: int, user: Annotated[dict, Depends(current_user)
             msg = "Вы записаны!"
         else:
             msg = "Мест нет — вы в листе ожидания."
-        return {"ok": True, "status": status, "message": msg}
+        return {
+            "ok": True,
+            "status": status,
+            "message": msg,
+            "training": await _single_training_card(training_id, user["telegram_id"]),
+        }
     except Exception:
         logger.exception("Ошибка записи на тренировку")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -1699,7 +1830,11 @@ async def api_cancel(training_id: int, user: Annotated[dict, Depends(current_use
             _spawn(_notify_promoted(int(promoted), training))
         elif booking["status"] == "booked" or (booking["status"] == "pending" and booking["position"] > 0):
             _spawn(_notify_training_vacancy(training, user["telegram_id"]))
-        return {"ok": True, "promoted": promoted or None}
+        return {
+            "ok": True,
+            "promoted": promoted or None,
+            "training": await _single_training_card(training_id, user["telegram_id"]),
+        }
     except Exception:
         logger.exception("Ошибка отмены записи")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -1763,22 +1898,25 @@ async def api_matches(user: Annotated[dict, Depends(current_user)], days: int = 
     now = int(time.time())
     until = int((datetime.now(tz=settings.timezone) + timedelta(days=days)).timestamp())
     rows = await db.list_upcoming_matches(now, until)
-    participants = await db.get_match_players_for_matches([r["id"] for r in rows])
-    creator_cache: dict[Any, aiosqlite.Row | None] = {}
-    result = []
-    for row in rows:
-        creator_id = row["created_by"]
-        if creator_id not in creator_cache:
-            creator_cache[creator_id] = await db.get_user(creator_id)
-        result.append(
-            serialize_match(
-                row,
-                participants.get(row["id"], []),
-                creator_cache[creator_id],
-                user["telegram_id"],
-                await db.is_event_coauthor("match", row["id"], user["telegram_id"]),
-            )
+    match_ids = [r["id"] for r in rows]
+    participants = await db.get_match_players_for_matches(match_ids)
+    creator_ids = sorted(
+        {int(r["created_by"]) for r in rows if r["created_by"] is not None}
+    )
+    creators = await db.get_users_by_ids(creator_ids)
+    coauthor_ids = await db.list_coauthor_event_ids(
+        "match", user["telegram_id"], match_ids
+    )
+    result = [
+        serialize_match(
+            row,
+            participants.get(row["id"], []),
+            creators.get(row["created_by"]),
+            user["telegram_id"],
+            row["id"] in coauthor_ids,
         )
+        for row in rows
+    ]
     return {"ok": True, "matches": result}
 
 
@@ -1810,15 +1948,19 @@ async def api_create_match(
             notify_all=payload.notify_all,
         )
         await db.join_match(
-        match_id, user["telegram_id"], payload.max_players, approved=True
-    )
+            match_id, user["telegram_id"], payload.max_players, approved=True
+        )
         created_match = await db.get_match(match_id)
         if created_match is not None and not payload.inline_draft:
             _spawn(_notify_match_event(created_match, user["telegram_id"], "joined"))
             _spawn(_refresh_existing_match_feeds(int(time.time())))
             if payload.notify_all:
                 _spawn(_notify_new_match(created_match))
-        return {"ok": True, "id": match_id}
+        return {
+            "ok": True,
+            "id": match_id,
+            "match": await _match_snapshot(match_id, user["telegram_id"]),
+        }
     except HTTPException:
         raise
     except Exception:
@@ -1875,7 +2017,12 @@ async def api_join_match(
             distinguish_existing=True,
         )
         if status.startswith("existing:"):
-            return {"ok": True, "status": status.removeprefix("existing:"), "already_joined": True}
+            return {
+                "ok": True,
+                "status": status.removeprefix("existing:"),
+                "already_joined": True,
+                "match": await _match_snapshot(match_id, user["telegram_id"]),
+            }
         if status == "unavailable":
             return error_json("Матч не найден", 404)
         if status == "started":
@@ -1886,7 +2033,11 @@ async def api_join_match(
             _spawn(_notify_match_request(match, user["telegram_id"]))
         else:
             _spawn(_notify_match_event(match, user["telegram_id"], "joined"))
-        return {"ok": True, "status": status}
+        return {
+            "ok": True,
+            "status": status,
+            "match": await _match_snapshot(match_id, user["telegram_id"]),
+        }
     except Exception:
         logger.exception("Ошибка входа в матч")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -1908,7 +2059,11 @@ async def api_approve_match_request(
         if not status:
             return error_json("Заявка не найдена", 404)
         _spawn(_notify_match_event(match, user_id, status))
-        return {"ok": True, "status": status}
+        return {
+            "ok": True,
+            "status": status,
+            "match": await _match_snapshot(match_id, user["telegram_id"]),
+        }
     except Exception:
         logger.exception("Ошибка подтверждения заявки на матч")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -1931,7 +2086,10 @@ async def api_reject_match_request(
         ):
             return error_json("Заявка не найдена", 404)
         _spawn(_notify_match_event(match, user_id, "rejected"))
-        return {"ok": True}
+        return {
+            "ok": True,
+            "match": await _match_snapshot(match_id, user["telegram_id"]),
+        }
     except Exception:
         logger.exception("Ошибка отклонения заявки на матч")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -1954,7 +2112,10 @@ async def api_leave_match(
         _spawn(_notify_match_event(match, user["telegram_id"], "left"))
         if promoted is not None:
             _spawn(_notify_match_event(match, promoted, "promoted"))
-        return {"ok": True}
+        return {
+            "ok": True,
+            "match": await _match_snapshot(match_id, user["telegram_id"]),
+        }
     except Exception:
         logger.exception("Ошибка выхода из матча")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -1991,38 +2152,27 @@ async def api_delete_match(
 async def api_coach_trainings(coach: Annotated[dict, Depends(require_coach)]):
     """Предстоящие тренировки ТЕКУЩЕГО тренера (только свои)."""
     rows = await db.list_active_trainings(int(time.time()), coach["telegram_id"])
-    participants_by_training = await db.get_participants_for_trainings(
-        [r["id"] for r in rows]
+    training_ids = [r["id"] for r in rows]
+    participants_by_training = await db.get_participants_full_for_trainings(training_ids)
+    coauthor_ids = await db.list_coauthor_event_ids(
+        "training", coach["telegram_id"], training_ids
     )
-    trainings = []
-    for r in rows:
-        participants = participants_by_training.get(r["id"], [])
-        item = serialize_training(r, viewer_id=coach["telegram_id"])
-        item["is_owner"] = r["created_by"] == coach["telegram_id"]
-        item["can_manage"] = (
-            r["created_by"] == coach["telegram_id"]
-            or await db.is_event_coauthor("training", r["id"], coach["telegram_id"])
+    trainings = [
+        _coach_training_item(
+            r,
+            coach["telegram_id"],
+            participants_by_training.get(r["id"], []),
+            coauthor_ids,
         )
-        item["pending_count"] = sum(
-            1 for p in participants if _row_status(p) == "pending"
-        )
-        trainings.append(item)
+        for r in rows
+    ]
     return {"ok": True, "trainings": trainings}
 
 
 @app.get("/api/coach/pending")
 async def api_coach_pending(coach: Annotated[dict, Depends(require_coach)]):
     """Счётчик заявок на занятия — для точки на вкладке «Тренер»."""
-    rows = await db.list_active_trainings(int(time.time()), coach["telegram_id"])
-    participants_by_training = await db.get_participants_for_trainings(
-        [r["id"] for r in rows]
-    )
-    pending = sum(
-        1
-        for participants in participants_by_training.values()
-        for p in participants
-        if _row_status(p) == "pending"
-    )
+    pending = await db.count_pending_for_coach(coach["telegram_id"], int(time.time()))
     return {"ok": True, "pending_count": pending}
 
 
@@ -2351,19 +2501,7 @@ async def api_coach_participants(training_id: int, coach: Annotated[dict, Depend
         rows = await db.get_participants_full(training_id)
         return {
             "ok": True,
-            "participants": [
-                {
-                    **participant_identity(r),
-                    "telegram_id": r["telegram_id"],
-                    "username": username_for_viewer(r, coach_view=True),
-                    "username_visible": bool(r["show_username"]),
-                    "about": r["about"] or "",
-                    "status": r["status"],
-                    "needs_approval": bool(r["needs_approval"]),
-                    "skill_level": r["skill_level"] or "",
-                }
-                for r in rows
-            ],
+            "participants": [_serialize_coach_participant(r) for r in rows],
         }
     except Exception:
         logger.exception("Ошибка чтения участников")
@@ -2417,7 +2555,14 @@ async def api_coach_add_participant(
                 training, payload.user_id, status, actor_id=coach["telegram_id"]
             )
         )
-        return {"ok": True, "status": status, "already": False}
+        return {
+            "ok": True,
+            "status": status,
+            "already": False,
+            "training": await _coach_training_snapshot(
+                training_id, coach["telegram_id"]
+            ),
+        }
     except Exception:
         logger.exception("Ошибка ручной записи игрока")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -2450,7 +2595,13 @@ async def api_coach_approve_participant(
                 actor_id=coach["telegram_id"],
             )
         )
-        return {"ok": True, "status": status}
+        return {
+            "ok": True,
+            "status": status,
+            "training": await _coach_training_snapshot(
+                training_id, coach["telegram_id"]
+            ),
+        }
     except Exception:
         logger.exception("Ошибка подтверждения заявки")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -2485,7 +2636,12 @@ async def api_coach_reject_participant(
             _spawn(_notify_promoted(next_user, training))
         if not advanced and booking is not None and booking["position"] > 0:
             _spawn(_notify_training_vacancy(training, user_id))
-        return {"ok": True}
+        return {
+            "ok": True,
+            "training": await _coach_training_snapshot(
+                training_id, coach["telegram_id"]
+            ),
+        }
     except Exception:
         logger.exception("Ошибка отклонения заявки")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -2520,7 +2676,13 @@ async def api_coach_cancel_participant(
             _spawn(_notify_promoted(int(promoted), training))
         elif booking["status"] == "booked":
             _spawn(_notify_training_vacancy(training, user_id))
-        return {"ok": True, "promoted": promoted or None}
+        return {
+            "ok": True,
+            "promoted": promoted or None,
+            "training": await _coach_training_snapshot(
+                training_id, coach["telegram_id"]
+            ),
+        }
     except Exception:
         logger.exception("Ошибка снятия игрока")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -2553,7 +2715,13 @@ async def api_coach_restore_participant(
                 user_id, training, status, actor_id=coach["telegram_id"]
             )
         )
-        return {"ok": True, "status": status}
+        return {
+            "ok": True,
+            "status": status,
+            "training": await _coach_training_snapshot(
+                training_id, coach["telegram_id"]
+            ),
+        }
     except Exception:
         logger.exception("Ошибка возврата игрока")
         return error_json("Внутренняя ошибка сервера", 500)
@@ -2749,12 +2917,14 @@ async def api_player_thread(
     if before_id is None:
         # Открытый чат (в том числе при опросе) считается прочитанным.
         await db.mark_chat_read(viewer_id, peer)
+    unread = await db.unread_by_peer(viewer_id)
     return {
         "ok": True,
         "peer_id": peer,
         "peer": await _peer_coach_info(peer),
         "has_more": has_more,
         "messages": [_serialize_chat_message(r, viewer_id) for r in rows],
+        "unread": sum(unread.values()),
     }
 
 

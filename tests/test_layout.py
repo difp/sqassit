@@ -193,13 +193,19 @@ def test_sheets_do_not_shift_the_page() -> None:
     assert "async function refreshKeepingPlace()" in coach
     assert "captureListAnchor()" in coach
     assert "restoreListAnchor(anchor)" in coach
-    assert "await loadView();\n  await HYDRATION;\n  restoreListAnchor(anchor);" in coach
+    assert "await loadView({ keepRendered: true });\n  await HYDRATION;\n  restoreListAnchor(anchor);" in coach
+    # При обновлении уже открытого списка не показываем экран загрузки.
+    assert "else if (!keepRendered) {\n    list.innerHTML = loaderHtml('Загружаем занятия…');" in coach
 
-    # Любое действие по участникам сохраняет место, а не только запись:
-    # «Снять»/«Одобрить»/«Отклонить» перерисовывают список так же.
+    # Действия по участникам обновляют только свою карточку по ответу API,
+    # а не пересобирают весь список.
     for action in ("premove", "papprove", "preject", "prestore", "del", "purge"):
         assert f"if ({action}" in coach or f"closest('[data-{action}]')" in coach
-    assert coach.count("await refreshKeepingPlace();") >= 6
+    assert "function replaceCoachCard(updated)" in coach
+    assert 'data-coach-card="${t.id}"' in coach
+    assert "if (!replaceCoachCard(result.training)) await refreshKeepingPlace();" in coach
+    assert "if (!replaceCoachCard(r.training)) await refreshKeepingPlace();" in coach
+    assert coach.count("replaceCoachCard(") >= 5
     assert "refreshParticipants(tid);\n      cacheClear();\n      loadView();" not in coach
 
     # Позиция возвращается уже после догрузки участников: иначе высота

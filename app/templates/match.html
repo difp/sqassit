@@ -120,12 +120,19 @@ function matchParticipantsLine(list) {
   if (!list.length) return '<span class="t-names">Пока никого нет</span>';
   const stack = '<div class="avatar-stack">' + list.slice(0, 6).map(p =>
     p.profile_token
-      ? `<button type="button" class="avatar-btn" data-profile-token="${esc(p.profile_token)}" aria-label="Профиль: ${esc(p.first_name)}">${avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)}</button>`
+      ? `<button type="button" class="avatar-btn" data-profile-token="${esc(p.profile_token)}"
+          data-profile-name="${esc(p.first_name || '')}"
+          data-profile-avatar="${esc(p.avatar_url || '')}"
+          data-profile-emoji="${esc(p.avatar_emoji || '')}"
+          aria-label="Профиль: ${esc(p.first_name)}">${avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)}</button>`
       : avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)
   ).join('') + '</div>';
   const names = list.map(p => {
     const label = p.profile_token
-      ? `<button type="button" class="participant-name" data-profile-token="${esc(p.profile_token)}">${esc(p.first_name)}</button>`
+      ? `<button type="button" class="participant-name" data-profile-token="${esc(p.profile_token)}"
+          data-profile-name="${esc(p.first_name || '')}"
+          data-profile-avatar="${esc(p.avatar_url || '')}"
+          data-profile-emoji="${esc(p.avatar_emoji || '')}">${esc(p.first_name)}</button>`
       : esc(p.first_name);
     return label + (p.is_organizer ? ' <span class="t-organizer">(организатор)</span>' : '');
   }).join(', ');
@@ -138,7 +145,9 @@ function matchCard(m) {
   const pending = m.is_pending;
   const waitlisted = m.is_waitlisted;
   let actions = '';
-  if (pending || waitlisted) {
+  if (m._syncing) {
+    actions = `<button class="btn btn--primary is-syncing" type="button" disabled>${esc(m._busy_label || 'Отправляем…')}</button>`;
+  } else if (pending || waitlisted) {
     actions = `<button class="btn btn--danger" data-match-leave="${m.id}">${waitlisted ? "Выйти из очереди" : "Отменить заявку"}</button>`;
   } else if (!joined) {
     actions = free
@@ -151,7 +160,10 @@ function matchCard(m) {
   const showTournament = m.players_count > 3 && (m.is_joined || m.is_creator);
   const creator = m.creator && !m.participants.some(p => p.is_organizer)
     ? `<div class="t-coach" style="cursor:default">
-        <button type="button" class="participant-open" data-profile-token="${esc(m.creator.profile_token || '')}">
+        <button type="button" class="participant-open" data-profile-token="${esc(m.creator.profile_token || '')}"
+          data-profile-name="${esc(m.creator.first_name || '')}"
+          data-profile-avatar="${esc(m.creator.avatar_url || '')}"
+          data-profile-emoji="${esc(m.creator.avatar_emoji || '')}">
           ${avatarHtml(m.creator.first_name, m.creator.avatar_url, true, m.creator.avatar_emoji)}
           <div class="t-coach__text"><div class="t-coach__name">Организатор · ${esc(m.creator.first_name)}</div></div>
         </button>
@@ -181,7 +193,7 @@ function matchCard(m) {
       </button>
     </div>` : '';
   return `
-  <div class="card">
+  <div class="card" data-match-card="${m.id}">
     <div class="t-top">
       <div class="t-time">${esc(m.time)}</div>
       <div class="t-occ"><b>${m.players_count}</b> из ${m.max_players} мест</div>
@@ -205,8 +217,8 @@ function matchCard(m) {
           ${avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)}
           <div class="p-row__name">${esc(p.first_name)}</div>
           <div class="p-row__actions">
-            <button class="btn btn--primary btn--sm" data-match-approve="${m.id}:${p.telegram_id}">Одобрить</button>
-            <button class="btn btn--danger btn--sm" data-match-reject="${m.id}:${p.telegram_id}">Отклонить</button>
+            <button class="btn btn--primary btn--sm" data-match-approve="${m.id}:${p.telegram_id}"${m._syncing ? ' disabled' : ''}>Одобрить</button>
+            <button class="btn btn--danger btn--sm" data-match-reject="${m.id}:${p.telegram_id}"${m._syncing ? ' disabled' : ''}>Отклонить</button>
           </div>
         </div>`).join('')}` : ''}
     <div class="t-actions">${actions}</div>
@@ -247,6 +259,82 @@ function renderMatches(matches) {
   matches.forEach(m => { MATCHES[m.id] = m; });
   document.getElementById('matches').innerHTML = matches.map(matchCard).join('');
   hideAppLoader();
+}
+
+function matchesList() {
+  return Object.values(MATCHES).sort((a, b) =>
+    (Number(a.start_at) - Number(b.start_at)) || (Number(a.id) - Number(b.id)));
+}
+function cacheMatches() {
+  cacheWrite('matches', matchesList());
+}
+function replaceMatchCard(updated, flash) {
+  if (!updated) return false;
+  MATCHES[updated.id] = updated;
+  const card = document.querySelector(`[data-match-card="${updated.id}"]`);
+  if (!card) return false;
+  card.outerHTML = matchCard(updated);
+  if (flash) flashCard(document.querySelector(`[data-match-card="${updated.id}"]`));
+  return true;
+}
+function syncMatchesEmpty() {
+  const box = document.getElementById('matches');
+  const empty = document.getElementById('matches-empty');
+  const hasCards = Boolean(box.querySelector('.card'));
+  empty.hidden = hasCards;
+  if (!hasCards) box.innerHTML = '';
+}
+
+function optimisticMatch(m, kind, uid) {
+  const next = JSON.parse(JSON.stringify(m));
+  next._syncing = true;
+  if (kind === 'join') {
+    next._busy_label = 'Присоединяемся…';
+    if (Number(next.players_count || 0) < Number(next.max_players || 0)) {
+      next.is_joined = true;
+      next.players_count = Number(next.players_count || 0) + 1;
+      const me = typeof APP !== 'undefined' && APP.me ? APP.me : null;
+      if (me && Array.isArray(next.participants)) {
+        next.participants.push({
+          first_name: me.first_name || 'Вы',
+          avatar_url: me.avatar_url || '',
+          avatar_emoji: (me.animal && me.animal.emoji) || '',
+          profile_token: '',
+          is_organizer: false,
+          joined_at: Math.floor(Date.now() / 1000),
+        });
+      }
+    }
+  } else if (kind === 'leave') {
+    next._busy_label = 'Выходим…';
+    if (next.is_joined) {
+      next.players_count = Math.max(0, Number(next.players_count || 0) - 1);
+    }
+    next.is_joined = false;
+    next.is_pending = false;
+    next.is_waitlisted = false;
+  } else if (kind === 'approve' || kind === 'reject') {
+    next._busy_label = kind === 'approve' ? 'Одобряем…' : 'Отклоняем…';
+    const requests = Array.isArray(next.pending_requests) ? next.pending_requests : [];
+    const req = requests.find(p => String(p.telegram_id) === String(uid));
+    next.pending_requests = requests.filter(p => String(p.telegram_id) !== String(uid));
+    next.pending_count = next.pending_requests.length;
+    if (kind === 'approve' && req) {
+      const free = Number(next.max_players || 0) - Number(next.players_count || 0);
+      if (free > 0 && Array.isArray(next.participants)) {
+        next.participants.push({
+          first_name: req.first_name,
+          avatar_url: req.avatar_url,
+          avatar_emoji: req.avatar_emoji,
+          profile_token: req.profile_token,
+          is_organizer: false,
+          joined_at: req.joined_at,
+        });
+        next.players_count = Number(next.players_count || 0) + 1;
+      }
+    }
+  }
+  return next;
 }
 
 async function loadMatches() {
@@ -329,9 +417,67 @@ function shareMatch(id) {
   }
 }
 
+async function matchAction(kind, mid, uid) {
+  const current = MATCHES[mid];
+  if (!current || current._syncing) return;
+  const previous = JSON.parse(JSON.stringify(current));
+  haptic('light');
+  replaceMatchCard(optimisticMatch(current, kind, uid), true);
+  try {
+    let result;
+    if (kind === 'join') result = await api(`/api/matches/${mid}/join`, 'POST');
+    else if (kind === 'leave') result = await api(`/api/matches/${mid}/leave`, 'POST');
+    else result = await api(`/api/matches/${mid}/requests/${uid}/${kind}`, 'POST');
+    if (result.match) {
+      replaceMatchCard(result.match, false);
+      cacheMatches();
+    } else {
+      cacheClear();
+      await loadMatches();
+    }
+    if (kind === 'join' && result.status === 'pending') {
+      toast('Заявка отправлена организатору');
+    } else if (kind === 'approve' && result.status === 'waitlist') {
+      toast('Мест нет — игрок в очереди');
+    }
+  } catch (e) {
+    replaceMatchCard(previous, true);
+    cacheMatches();
+    hapticNotify('error');
+    toast('Не удалось. Карточка возвращена', {
+      label: 'Повторить',
+      onClick: () => matchAction(kind, mid, uid),
+    });
+  }
+}
+
+async function deleteMatchOptimistic(mid, skipConfirm) {
+  if (!MATCHES[mid]) return;
+  if (!skipConfirm && !confirm('Удалить матч?')) return;
+  haptic('light');
+  const previousList = matchesList();
+  const card = document.querySelector(`[data-match-card="${mid}"]`);
+  if (card) card.remove();
+  delete MATCHES[mid];
+  syncMatchesEmpty();
+  try {
+    await api(`/api/matches/${mid}`, 'DELETE');
+    cacheMatches();
+  } catch (e) {
+    hapticNotify('error');
+    renderMatches(previousList);
+    flashCard(document.querySelector(`[data-match-card="${mid}"]`));
+    toast('Не удалось удалить. Карточка возвращена', {
+      label: 'Повторить',
+      onClick: () => deleteMatchOptimistic(mid, true),
+    });
+  }
+}
+
 document.getElementById('matches').addEventListener('click', async (ev) => {
-  const profileToken = ev.target.closest('[data-profile-token]')?.getAttribute('data-profile-token');
-  if (profileToken) { openPlayerProfile(profileToken); return; }
+  const profileEl = ev.target.closest('[data-profile-token]');
+  const profileToken = profileEl?.getAttribute('data-profile-token');
+  if (profileToken) { openPlayerProfile(profileToken, profilePreviewFrom(profileEl)); return; }
   const tournamentId = ev.target.closest('[data-tournament]')?.getAttribute('data-tournament');
   if (tournamentId) { openMatchTournament(tournamentId); return; }
   const share = ev.target.closest('[data-match-share]')?.getAttribute('data-match-share');
@@ -344,35 +490,14 @@ document.getElementById('matches').addEventListener('click', async (ev) => {
   const coauthors = ev.target.closest('[data-match-coauthors]')?.getAttribute('data-match-coauthors');
   if (!join && !leave && !remove && !approve && !reject && !coauthors) return;
   if (coauthors) { openMatchCoauthors(coauthors); return; }
-  try {
-    let actionMessage = '';
-    if (join) {
-      const result = await api(`/api/matches/${join}/join`, 'POST');
-      actionMessage = result.status === 'pending' ? 'Заявка отправлена организатору' : 'Вы присоединились';
-    }
-    if (leave) {
-      const wasPending = MATCHES[leave] && MATCHES[leave].is_pending;
-      await api(`/api/matches/${leave}/leave`, 'POST');
-      actionMessage = wasPending ? 'Заявка отменена' : 'Вы вышли из матча';
-    }
-    if (approve || reject) {
-      const [mid, uid] = (approve || reject).split(':');
-      const action = approve ? 'approve' : 'reject';
-      const result = await api(`/api/matches/${mid}/requests/${uid}/${action}`, 'POST');
-      actionMessage = action === 'approve'
-        ? (result.status === 'waitlist' ? 'Мест нет — игрок в очереди' : 'Заявка одобрена')
-        : 'Заявка отклонена';
-    }
-    if (remove) {
-      if (!confirm('Удалить матч?')) return;
-      await api(`/api/matches/${remove}`, 'DELETE');
-      actionMessage = 'Матч удалён';
-    }
-    hapticNotify('success');
-    toast(actionMessage);
-    cacheClear();
-    loadMatches();
-  } catch (e) { hapticNotify('error'); toast(e.message); }
+  if (join) { matchAction('join', join); return; }
+  if (leave) { matchAction('leave', leave); return; }
+  if (approve || reject) {
+    const [mid, uid] = (approve || reject).split(':');
+    matchAction(approve ? 'approve' : 'reject', mid, uid);
+    return;
+  }
+  if (remove) deleteMatchOptimistic(remove);
 });
 
 matchForm.addEventListener('submit', async (ev) => {
@@ -391,22 +516,27 @@ matchForm.addEventListener('submit', async (ev) => {
   };
   const publishGroup = form.publish_group.checked;
   const btn = form.querySelector('button[type="submit"]');
-  btn.disabled = true;
+  haptic('light');
+  setBusy(btn, true);
   try {
     const created = await api('/api/matches', 'POST', payload);
-    hapticNotify('success');
-    toast('Матч создан');
     closeMatchSheet();
     form.reset();
     matchTime.value = '19:00';
-    cacheClear();
-    loadMatches();
+    if (created.match) {
+      MATCHES[created.match.id] = created.match;
+      renderMatches(matchesList());
+      cacheMatches();
+    } else {
+      cacheClear();
+      await loadMatches();
+    }
     if (publishGroup && created.id) shareMatch(created.id);
   } catch (e) {
     hapticNotify('error');
     toast(e.message);
   } finally {
-    btn.disabled = false;
+    setBusy(btn, false);
   }
 });
 

@@ -12,7 +12,7 @@ XRAY_OWNER ?=
 SUBSCRIPTION_FILE ?= /etc/xray-subscription.url
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install install-prod run test lint typecheck audit xray-config xray-update backup release clean
+.PHONY: help venv install install-prod native run test lint typecheck audit xray-config xray-update backup release clean
 
 help: ## Показать список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -25,6 +25,11 @@ install: venv ## Установить зависимости для разраб
 
 install-prod: venv ## Установить только production-зависимости
 	$(PYTHON) -m pip install -r requirements.txt
+
+native: venv ## Собрать Rust-расширение sqassit_native (ускоряет отдачу HTML)
+	VIRTUAL_ENV="$(abspath $(VENV))" PATH="$(abspath $(VENV))/bin:$$PATH" \
+		$(PYTHON) -m maturin develop --release \
+		--manifest-path rust/sqassit-native/Cargo.toml
 
 run: ## Запустить приложение на PORT (по умолчанию 8000)
 	$(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port $(PORT) --proxy-headers
@@ -65,5 +70,6 @@ release: ## Показать чек-лист релиза
 	@echo "  5. Открыть бота, /start, проверить расписание и запись"
 	@echo "  6. Настроить регулярный бэкап (make backup по cron)"
 
-clean: ## Удалить кэши (данные в ./data НЕ трогает)
-	rm -rf __pycache__ app/__pycache__ tests/__pycache__ .pytest_cache .mypy_cache .ruff_cache
+clean: ## Удалить кэши и сборку (данные в ./data НЕ трогает)
+	rm -rf __pycache__ app/__pycache__ tests/__pycache__ .pytest_cache .mypy_cache .ruff_cache \
+		rust/sqassit-native/target dist-native

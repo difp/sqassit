@@ -52,6 +52,20 @@ sudo -u sqassit python3.11 -m venv .venv
 sudo -u sqassit .venv/bin/pip install -r requirements.txt
 ```
 
+### 3.1. Rust-ускорение HTML (опционально)
+
+Без расширения приложение работает: ETag и gzip для HTML считает
+Python-fallback. Чтобы включить нативный модуль `sqassit_native`, на сервере
+нужны Rust/cargo и dev-зависимости:
+
+```bash
+sudo -u sqassit make install
+sudo -u sqassit make native
+```
+
+После обновления исходников `rust/sqassit-native` команду `make native` нужно
+повторить. Если Rust на сервере не ставили, этот шаг можно пропустить.
+
 ## 4. Конфиг
 
 ```bash
@@ -190,7 +204,7 @@ gzip on;
 gzip_vary on;
 gzip_min_length 1024;
 gzip_comp_level 6;
-gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+gzip_types text/plain text/css text/javascript application/javascript application/json image/svg+xml;
 
 # Пустой ключ у GET/HEAD означает «не учитывать запрос в лимите».
 map $request_method $sqassit_limit_key {
@@ -316,6 +330,8 @@ sudo -u sqassit git fetch origin main
 SHA=$(git rev-parse origin/main)
 sudo -u sqassit git reset --hard "$SHA"
 sudo -u sqassit .venv/bin/pip install -q -r requirements.txt
+# опционально, если собирали Rust-расширение:
+# sudo -u sqassit make native
 sudo systemctl restart sqassit
 ```
 

@@ -129,7 +129,10 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_trainings_start ON trainings(start_at);
+CREATE INDEX IF NOT EXISTS idx_trainings_end
+    ON trainings(start_at + duration_min * 60);
 CREATE INDEX IF NOT EXISTS idx_bookings_training ON bookings(training_id, status, position);
+CREATE INDEX IF NOT EXISTS idx_bookings_user ON bookings(user_id, status);
 
 CREATE TABLE IF NOT EXISTS training_tournaments (
     training_id INTEGER PRIMARY KEY,
@@ -317,6 +320,8 @@ CREATE INDEX IF NOT EXISTS idx_matches_start ON matches(start_at);
 CREATE INDEX IF NOT EXISTS idx_match_players_match ON match_players(match_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(telegram_id);
+CREATE INDEX IF NOT EXISTS idx_event_coauthors_user
+    ON event_coauthors(user_id, event_type, event_id);
 
 CREATE INDEX IF NOT EXISTS idx_messages_to ON messages(to_user, created_at);
 """
@@ -332,8 +337,10 @@ async def connect(db_path: str) -> None:
     _conn.row_factory = aiosqlite.Row
     await _conn.create_function("search_norm", 1, search_norm, deterministic=True)
     await _conn.execute("PRAGMA journal_mode=WAL;")
+    await _conn.execute("PRAGMA synchronous=NORMAL;")
     await _conn.execute("PRAGMA foreign_keys=ON;")
     await _conn.execute("PRAGMA busy_timeout=5000;")
+    await _conn.execute("PRAGMA temp_store=MEMORY;")
     await _conn.executescript(SCHEMA)
     await _migrate()
     await _conn.commit()
@@ -582,26 +589,15 @@ async def get_user(telegram_id: int) -> aiosqlite.Row | None:
     return await _fetchone("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,))
 
 
-async def get_user_with_roles(telegram_id: int) -> aiosqlite.Row | None:
-    """
-    Карточка пользователя вместе с ролью тренера одним запросом.
-
-    Авторизация выполняется на каждом запросе API, поэтому вместо отдельных
-    ``get_user`` + ``is_coach_id`` + ``is_manager_id`` читаем всё одним
-    SELECT: это заметно сокращает число обращений к общему соединению SQLite
-    при открытии мини-приложения, которое параллельно делает 4–6 запросов.
-    """
-    return await _fetchone(
-        """
-        SELECT u.*,
-               (c.telegram_id IS NOT NULL) AS coach_registered,
-               COALESCE(c.is_manager, 0)   AS coach_is_manager
-          FROM users u
-          LEFT JOIN coaches c ON c.telegram_id = u.telegram_id
-         WHERE u.telegram_id = ?
-        """,
-        (telegram_id,),
+async def get_users_by_ids(ids: list[int]) -> dict[int, aiosqlite.Row]:
+    """Пользователи по набору telegram_id одним запросом (без N+1)."""
+    if not ids:
+        return {}
+    rows = await _fetchall(
+        "SELECT * FROM users WHERE telegram_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(ids),),
     )
+    return {int(row["telegram_id"]): row for row in rows}
 
 
 async def create_auth_session(
@@ -618,11 +614,32 @@ async def create_auth_session(
 
 
 async def get_auth_session(token_hash: str) -> aiosqlite.Row | None:
-    """Возвращает живую сессию; просроченную удаляет лениво."""
+    """
+    Возвращает живую сессию вместе с карточкой пользователя и ролями.
+
+    Авторизация выполняется на каждом запросе API, поэтому сессия, профиль и
+    роль тренера читаются одним JOIN-запросом вместо двух обращений к SQLite.
+    Просроченную сессию удаляем лениво.
+    """
     row = await _fetchone(
-        "SELECT * FROM auth_sessions WHERE token_hash = ?", (token_hash,)
+        """
+        SELECT s.expires_at, u.*,
+               (c.telegram_id IS NOT NULL) AS coach_registered,
+               COALESCE(c.is_manager, 0)   AS coach_is_manager
+          FROM auth_sessions s
+          LEFT JOIN users u ON u.telegram_id = s.telegram_id
+          LEFT JOIN coaches c ON c.telegram_id = u.telegram_id
+         WHERE s.token_hash = ?
+        """,
+        (token_hash,),
     )
-    if row is not None and int(row["expires_at"]) <= int(time.time()):
+    if row is None:
+        return None
+    if int(row["expires_at"]) <= int(time.time()):
+        await delete_auth_session(token_hash)
+        return None
+    if row["telegram_id"] is None:
+        # Пользователь удалил профиль — сессия больше не должна работать.
         await delete_auth_session(token_hash)
         return None
     return row
@@ -1045,6 +1062,23 @@ async def is_event_coauthor(event_type: str, event_id: int, user_id: int) -> boo
     ) is not None
 
 
+async def list_coauthor_event_ids(
+    event_type: str, user_id: int, event_ids: list[int]
+) -> set[int]:
+    """ID событий из набора, где пользователь — соавтор (одним запросом)."""
+    if not event_ids:
+        return set()
+    rows = await _fetchall(
+        """
+        SELECT event_id FROM event_coauthors
+         WHERE event_type = ? AND user_id = ?
+           AND event_id IN (SELECT value FROM json_each(?))
+        """,
+        (event_type, user_id, json.dumps(event_ids)),
+    )
+    return {int(row["event_id"]) for row in rows}
+
+
 async def add_event_coauthor(
     event_type: str, event_id: int, user_id: int, added_by: int
 ) -> bool:
@@ -1399,6 +1433,31 @@ async def list_active_trainings(now: int, owner_id: int) -> list[aiosqlite.Row]:
     )
 
 
+async def count_pending_for_coach(coach_id: int, now: int) -> int:
+    """Сколько заявок ждёт решения тренера (один COUNT вместо выгрузки списка)."""
+    row = await _fetchone(
+        """
+        SELECT COUNT(*) AS n
+          FROM bookings b
+          JOIN trainings t ON t.id = b.training_id
+         WHERE b.status = 'pending'
+           AND t.deleted_at IS NULL
+           AND t.start_at + t.duration_min * 60 > ?
+           AND (
+               t.created_by = ?
+               OR EXISTS (
+                   SELECT 1 FROM event_coauthors c
+                    WHERE c.event_type = 'training'
+                      AND c.event_id = t.id
+                      AND c.user_id = ?
+               )
+           )
+        """,
+        (now, coach_id, coach_id),
+    )
+    return int(row["n"]) if row is not None else 0
+
+
 async def list_history_trainings(
     now: int, owner_id: int, limit: int = 100
 ) -> list[aiosqlite.Row]:
@@ -1563,6 +1622,33 @@ async def get_participants_for_trainings(
          ORDER BY b.training_id,
                   CASE b.status WHEN 'booked' THEN 0 ELSE 1 END,
                   b.position ASC
+        """,
+        (json.dumps(training_ids),),
+    )
+    grouped: dict[int, list[aiosqlite.Row]] = {tid: [] for tid in training_ids}
+    for row in rows:
+        grouped.setdefault(row["training_id"], []).append(row)
+    return grouped
+
+
+async def get_participants_full_for_trainings(
+    training_ids: list[int],
+) -> dict[int, list[aiosqlite.Row]]:
+    """Все участники (включая снятых/отклонённых) сразу для набора занятий."""
+    if not training_ids:
+        return {}
+    rows = await _fetchall(
+        """
+        SELECT b.training_id, b.status, b.position, b.created_at, b.needs_approval,
+               u.telegram_id, u.first_name, u.username, u.avatar_file_id,
+               u.display_mode, u.show_username, u.about, u.skill_level
+          FROM bookings b
+          JOIN users u ON u.telegram_id = b.user_id
+         WHERE b.training_id IN (SELECT value FROM json_each(?))
+         ORDER BY b.training_id,
+                  CASE b.status
+                    WHEN 'booked' THEN 0 WHEN 'waitlist' THEN 1 ELSE 2 END,
+                  b.position ASC, b.created_at ASC
         """,
         (json.dumps(training_ids),),
     )

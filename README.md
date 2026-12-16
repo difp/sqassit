@@ -68,6 +68,18 @@ WEBHOOK_BASE_URL=https://...
 Telegram Web App работает только по HTTPS. Продакшен:
 `make install-prod` + systemd + reverse-proxy — см. [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
+### Rust-ускорение HTML
+
+Страницы отдаются из кэша с ETag и предсжатым gzip. Хэш и сжатие считает
+небольшое расширение `sqassit_native` на Rust (PyO3); без него приложение
+автоматически использует Python-fallback. Для сборки расширения нужны
+Rust/cargo (maturin ставится вместе с `requirements-dev.txt`):
+
+```bash
+make install
+make native
+```
+
 ## Документация
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — компоненты, заявки и приватность чата.

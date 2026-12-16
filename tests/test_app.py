@@ -643,7 +643,13 @@ def test_coach_books_existing_player(client):
         json={"user_id": 555},
     )
     assert first.status_code == 200
-    assert first.json() == {"ok": True, "status": "booked", "already": False}
+    first_body = first.json()
+    assert {k: first_body[k] for k in ("ok", "status", "already")} == {
+        "ok": True, "status": "booked", "already": False,
+    }
+    assert first_body["training"]["id"] == tid
+    assert first_body["training"]["booked_count"] == 1
+    assert first_body["training"]["participants"][0]["telegram_id"] == 555
 
     # Повторный тап не создаёт дубль и не снимает игрока с места.
     again = client.post(
@@ -661,6 +667,7 @@ def test_coach_books_existing_player(client):
     )
     assert second.status_code == 200
     assert second.json()["status"] == "waitlist"
+    assert second.json()["training"]["waitlist_count"] == 1
 
     participants = client.get(
         f"/api/coach/trainings/{tid}/participants", headers=COACH
@@ -2080,6 +2087,48 @@ def test_delete_restore_purge_errors(client, monkeypatch):
     ).status_code == 500
 
 
+def test_coach_cancel_and_restore_return_updated_card(client):
+    tid = _create_training(client, day=19, time_str="11:00", capacity=1)
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).json()["status"] == "booked"
+
+    cancelled = client.post(
+        f"/api/coach/trainings/{tid}/participants/555/cancel", headers=COACH
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["training"]["booked_count"] == 0
+    assert cancelled.json()["training"]["participants"][0]["status"] == "cancelled"
+
+    restored = client.post(
+        f"/api/coach/trainings/{tid}/participants/555/restore", headers=COACH
+    )
+    assert restored.status_code == 200
+    assert restored.json()["training"]["booked_count"] == 1
+    assert restored.json()["training"]["participants"][0]["status"] == "booked"
+
+
+def test_self_avatar_url_matches_public_card_url(client):
+    assert client.get("/api/me", headers=PLAYER).status_code == 200
+    me_url = client.get("/api/me", headers=PLAYER).json()["user"]["avatar_url"]
+    tid = _create_training(client, day=19, time_str="12:00", capacity=2)
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).status_code == 200
+    card = next(
+        t for t in client.get("/api/trainings", headers=PLAYER).json()["trainings"]
+        if t["id"] == tid
+    )
+    own = next(p for p in card["participants"] if p["is_me"])
+    assert own["avatar_url"] == me_url
+
+    # В режиме «животное» своя аватарка остаётся доступной по real-токену.
+    assert client.put(
+        "/api/me/profile",
+        headers=PLAYER,
+        json={"about": "", "display_mode": "animal", "show_username": False},
+    ).status_code == 200
+    animal_url = client.get("/api/me", headers=PLAYER).json()["user"]["avatar_url"]
+    assert animal_url != me_url
+    assert re.search(r"/api/avatar/555/[0-9a-f]{12}\?token=", animal_url)
+
+
 def test_participant_management_edges(client, monkeypatch):
     tid = _create_training(client, day=26, time_str="10:00")
     assert client.get(
@@ -2839,6 +2888,10 @@ def test_match_create_list_join_leave_and_delete(client, monkeypatch):
     created = client.post("/api/matches", headers=PLAYER, json=body)
     assert created.status_code == 200, created.text
     match_id = created.json()["id"]
+    created_card = created.json()["match"]
+    assert created_card["id"] == match_id
+    assert created_card["is_creator"] is True
+    assert "telegram_id" not in created_card["participants"][0]
 
     listing = client.get("/api/matches", headers=PLAYER2).json()["matches"]
     match = next(m for m in listing if m["id"] == match_id)
@@ -2849,12 +2902,13 @@ def test_match_create_list_join_leave_and_delete(client, monkeypatch):
     assert "telegram_id" not in match["participants"][0]
     assert match["creator"]["first_name"] == "Иван"
 
-    assert client.post(
-        f"/api/matches/{match_id}/join", headers=PLAYER2
-    ).json()["status"] == "booked"
-    assert client.post(
-        f"/api/matches/{match_id}/join", headers=PLAYER2
-    ).json()["status"] == "booked"
+    joined = client.post(f"/api/matches/{match_id}/join", headers=PLAYER2).json()
+    assert joined["status"] == "booked"
+    assert joined["match"]["is_joined"] is True
+    assert joined["match"]["players_count"] == 2
+    repeated = client.post(f"/api/matches/{match_id}/join", headers=PLAYER2).json()
+    assert repeated["status"] == "booked"
+    assert repeated["match"]["is_joined"] is True
 
     third = {"X-Init-Data": _init({"id": 559, "first_name": "Третий"})}
     assert client.get("/api/me", headers=third).status_code == 200
@@ -2862,9 +2916,10 @@ def test_match_create_list_join_leave_and_delete(client, monkeypatch):
         f"/api/matches/{match_id}/join", headers=third
     ).status_code == 409
 
-    assert client.post(
-        f"/api/matches/{match_id}/leave", headers=PLAYER2
-    ).status_code == 200
+    left = client.post(f"/api/matches/{match_id}/leave", headers=PLAYER2)
+    assert left.status_code == 200
+    assert left.json()["match"]["is_joined"] is False
+    assert left.json()["match"]["players_count"] == 1
     assert client.post(
         f"/api/matches/{match_id}/leave", headers=PLAYER2
     ).status_code == 400
@@ -3980,6 +4035,13 @@ def test_training_and_match_approval_flow(client, monkeypatch):
     )
     assert approved.status_code == 200
     assert approved.json()["status"] == "booked"
+    approved_card = approved.json()["training"]
+    assert approved_card["id"] == training
+    assert approved_card["pending_count"] == 0
+    assert approved_card["booked_count"] == 1
+    assert next(
+        p for p in approved_card["participants"] if p["telegram_id"] == 555
+    )["status"] == "booked"
 
     # Новая заявка на заполненную тренировку сразу попадает в очередь.
     assert client.post(f"/api/trainings/{training}/book", headers=PLAYER2).json()["status"] == "waitlist"
@@ -3992,6 +4054,10 @@ def test_training_and_match_approval_flow(client, monkeypatch):
     assert next(p for p in participants if p["telegram_id"] == 559)["status"] == "waitlist"
     rejected = client.post(f"/api/coach/trainings/{training}/participants/556/reject", headers=COACH)
     assert rejected.status_code == 200
+    rejected_card = rejected.json()["training"]
+    assert next(
+        p for p in rejected_card["participants"] if p["telegram_id"] == 559
+    )["status"] == "pending"
     participants = client.get(f"/api/coach/trainings/{training}/participants", headers=COACH).json()["participants"]
     assert next(p for p in participants if p["telegram_id"] == 559)["status"] == "pending"
     assert client.post(f"/api/coach/trainings/{training}/participants/559/approve", headers=COACH).json()["status"] == "booked"
@@ -4012,6 +4078,9 @@ def test_training_and_match_approval_flow(client, monkeypatch):
         f"/api/matches/{match_id}/requests/556/approve", headers=PLAYER
     )
     assert match_approved.json()["status"] == "booked"
+    approved_card = match_approved.json()["match"]
+    assert approved_card["pending_requests"] == []
+    assert approved_card["players_count"] == 2
 
     third_join = client.post(f"/api/matches/{match_id}/join", headers=third)
     assert third_join.json()["status"] == "pending"
@@ -4019,6 +4088,7 @@ def test_training_and_match_approval_flow(client, monkeypatch):
         f"/api/matches/{match_id}/requests/559/reject", headers=PLAYER
     )
     assert match_rejected.status_code == 200
+    assert match_rejected.json()["match"]["pending_requests"] == []
     assert client.post(
         f"/api/matches/{match_id}/requests/559/reject", headers=PLAYER
     ).status_code == 404
@@ -5939,3 +6009,51 @@ def test_client_timing_ignores_malformed_api_map(client, caplog):
 def test_client_timing_rejects_chunked_oversized_body(client):
     r = client.post("/api/client-timing", content=iter([b"x" * 5000]))
     assert r.status_code == 200 and r.json()["ok"] is False
+
+
+def test_html_page_cache_serves_gzip_and_identity_and_304(client):
+    page = client.get("/", headers={"Accept-Encoding": "gzip"})
+    assert page.status_code == 200
+    assert page.headers["content-encoding"] == "gzip"
+    assert page.headers["vary"] == "Accept-Encoding"
+    assert "text/html" in page.headers["content-type"]
+
+    plain = client.get("/", headers={"Accept-Encoding": "identity"})
+    assert plain.status_code == 200
+    assert plain.text == page.text
+    assert plain.headers["etag"] == page.headers["etag"]
+
+    cached = client.get("/", headers={"If-None-Match": page.headers["etag"]})
+    assert cached.status_code == 304
+    assert "content-encoding" not in cached.headers
+
+
+def test_coach_trainings_include_participants_and_lightweight_pending(client):
+    assert client.get("/api/me", headers=PLAYER).status_code == 200
+    tid = client.post(
+        "/api/coach/trainings",
+        headers=COACH,
+        json={**_future(14, "10:00"), "capacity": 2},
+    ).json()["id"]
+    booked = client.post(f"/api/trainings/{tid}/book", headers=PLAYER)
+    assert booked.status_code == 200
+    card = booked.json()["training"]
+    assert card["id"] == tid
+    assert card["booked_count"] == 1
+    assert [p["first_name"] for p in card["participants"]] == ["Иван"]
+    assert card["participants"][0]["is_me"] is True
+
+    listed = client.get("/api/coach/trainings", headers=COACH).json()["trainings"]
+    item = next(t for t in listed if t["id"] == tid)
+    assert [p["status"] for p in item["participants"]] == ["booked"]
+    assert item["pending_count"] == 0
+    assert client.get("/api/coach/pending", headers=COACH).json()["pending_count"] == 0
+
+    cancelled = client.post(f"/api/trainings/{tid}/cancel", headers=PLAYER)
+    assert cancelled.status_code == 200
+    cancel_card = cancelled.json()["training"]
+    assert cancel_card["id"] == tid
+    assert cancel_card["booked_count"] == 0
+    assert cancel_card["is_booked"] is False
+    assert cancel_card["is_waitlisted"] is False
+    assert cancel_card["participants"] == []

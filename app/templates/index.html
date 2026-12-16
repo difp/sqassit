@@ -300,7 +300,7 @@ function trainingCard(t) {
   if (t.waitlist_count) badges += `<span class="badge badge--muted">В очереди: ${t.waitlist_count}</span>`;
   if (t.is_past && !trainingIsLive(Number(t.start_at), Number(t.duration_min))) badges += '<span class="badge badge--muted">Завершена</span>';
   if (!t.is_past && !t.can_self_cancel && (t.is_booked || t.is_waitlisted)) {
-    badges += `<span class="badge badge--warn">Отмена недоступна — до старта ${esc(fmtDuration(t.seconds_left))}</span>`;
+    badges += `<span class="badge badge--warn" data-lock-countdown="${t.id}">Отмена недоступна — до старта ${esc(fmtDuration(t.seconds_left))}</span>`;
   }
 
   // На карточке одна главная кнопка: записаться или отменить запись.
@@ -308,7 +308,11 @@ function trainingCard(t) {
   const canBook = !t.is_past && !t.is_booked && !t.is_waitlisted && !t.is_pending;
   const canCancel = !t.is_past && t.can_self_cancel && (t.is_booked || t.is_waitlisted || t.is_pending);
   const buttons = [];
-  if (canCancel) {
+  if (t._syncing) {
+    const tone = (t.is_booked || t.is_waitlisted || t.is_pending) ? '' : ' btn--primary';
+    const label = t._busy_label || (canBook ? 'Записываем…' : 'Отменяем…');
+    buttons.push(`<button class="btn${tone} is-syncing" type="button" disabled>${esc(label)}</button>`);
+  } else if (canCancel) {
     const label = t.is_pending ? 'Отменить заявку' : 'Отменить запись';
     buttons.push(`<button class="btn btn--danger" data-cancel="${t.id}">${label}</button>`);
   } else if (canBook) {
@@ -329,7 +333,7 @@ function trainingCard(t) {
   const showTournament = t.is_booked && t.tournament_started;
 
   return `
-  <div class="card">
+  <div class="card" data-training-card="${t.id}">
     <div class="t-top">
       <div class="t-time-line"><div class="t-time">${esc(t.time)}</div>${trainingLiveIndicator(t)}</div>
       <div class="t-occ"><b>${t.booked_count}</b> из ${t.capacity} мест</div>
@@ -364,12 +368,41 @@ function showScheduleError(message) {
   box.hidden = false;
 }
 
+let SCHEDULE_DATA = [];
+let SCHEDULE_SIGNATURE = '';
+
+// seconds_left меняется каждую секунду и не должен считаться изменением
+// расписания: иначе фоновый опрос пересобирал бы все карточки и аватарки.
+function scheduleSignature(trainings) {
+  return JSON.stringify(trainings, (key, value) =>
+    key === 'seconds_left' ? undefined : value);
+}
+
 function renderSchedule(trainings) {
   const loading = document.getElementById('loading');
   loading.hidden = true;
   const schedule = document.getElementById('schedule');
   const empty = document.getElementById('empty');
   hideScheduleError();
+
+  // Фоновое обновление раз в минуту не должно пересобирать весь DOM,
+  // если данные не изменились: это сохраняет фокус, скролл и не дёргает экран.
+  const signature = scheduleSignature(trainings);
+  if (signature === SCHEDULE_SIGNATURE && schedule.childElementCount) {
+    SCHEDULE_DATA = trainings;
+    trainings.forEach(t => {
+      ITEMS[t.id] = t;
+      const countdown = schedule.querySelector(`[data-lock-countdown="${t.id}"]`);
+      if (countdown) {
+        countdown.textContent =
+          `Отмена недоступна — до старта ${fmtDuration(t.seconds_left)}`;
+      }
+    });
+    hideAppLoader();
+    return;
+  }
+  SCHEDULE_SIGNATURE = signature;
+  SCHEDULE_DATA = trainings;
 
   // Старые карточки и ITEMS не должны оставаться после обновления:
   // иначе удалённая тренировка всё ещё открывается из кэша.
@@ -394,6 +427,66 @@ function renderSchedule(trainings) {
     </section>`;
   }).join('');
   hideAppLoader();
+}
+
+// Точечно заменяет карточку занятия после записи/отмены по ответу API,
+// не перезагружая всё расписание целиком.
+function replaceTrainingCard(updated) {
+  if (!updated) return false;
+  ITEMS[updated.id] = updated;
+  const index = SCHEDULE_DATA.findIndex(item => item.id === updated.id);
+  if (index < 0) return false;
+  SCHEDULE_DATA[index] = updated;
+  SCHEDULE_SIGNATURE = scheduleSignature(SCHEDULE_DATA);
+  cacheWrite('schedule', SCHEDULE_DATA);
+  const card = document.querySelector(`[data-training-card="${updated.id}"]`);
+  if (!card) return false;
+  card.outerHTML = trainingCard(updated);
+  if (updated._syncing || updated._flash) {
+    flashCard(document.querySelector(`[data-training-card="${updated.id}"]`));
+  }
+  return true;
+}
+
+// Локальный снимок карточки для мгновенного отклика: сервер пришлёт точный.
+function optimisticTraining(t, willBook) {
+  const next = JSON.parse(JSON.stringify(t));
+  next._syncing = true;
+  next._busy_label = willBook ? 'Записываем…' : 'Отменяем…';
+  delete next._flash;
+  if (willBook) {
+    const free = Math.max(0, (next.capacity || 0) - (next.booked_count || 0));
+    if (free > 0) {
+      next.is_booked = true;
+      next.booked_count = (next.booked_count || 0) + 1;
+      const me = typeof APP !== 'undefined' && APP.me ? APP.me : null;
+      if (me && Array.isArray(next.participants) && !next.participants.some(p => p.is_me)) {
+        next.participants.push({
+          first_name: me.first_name || 'Вы',
+          avatar_url: me.avatar_url || '',
+          avatar_emoji: (me.animal && me.animal.emoji) || '',
+          is_me: true,
+          profile_token: '',
+        });
+      }
+    } else {
+      next.is_waitlisted = true;
+      next.waitlist_count = (next.waitlist_count || 0) + 1;
+    }
+  } else {
+    if (t.is_booked) {
+      next.booked_count = Math.max(0, (next.booked_count || 0) - 1);
+      if (Array.isArray(next.participants)) {
+        next.participants = next.participants.filter(p => !p.is_me);
+      }
+    } else if (t.is_waitlisted) {
+      next.waitlist_count = Math.max(0, (next.waitlist_count || 0) - 1);
+    }
+    next.is_booked = false;
+    next.is_waitlisted = false;
+    next.is_pending = false;
+  }
+  return next;
 }
 
 let scheduleRequest = 0;
@@ -487,8 +580,9 @@ document.getElementById('schedule').addEventListener('click', async (ev) => {
   if (partId) { openParticipants(parseInt(partId, 10)); return; }
   const tournamentId = ev.target.closest('[data-tournament]')?.getAttribute('data-tournament');
   if (tournamentId) { openTrainingTournament(tournamentId); return; }
-  const profileToken = ev.target.closest('[data-profile-token]')?.getAttribute('data-profile-token');
-  if (profileToken) { openPlayerProfile(profileToken); return; }
+  const profileEl = ev.target.closest('[data-profile-token]');
+  const profileToken = profileEl?.getAttribute('data-profile-token');
+  if (profileToken) { openPlayerProfile(profileToken, profilePreviewFrom(profileEl)); return; }
   const bookId = ev.target.closest('[data-book]')?.getAttribute('data-book');
   const cancelId = ev.target.closest('[data-cancel]')?.getAttribute('data-cancel');
   const calId = ev.target.closest('[data-cal]')?.getAttribute('data-cal');
@@ -502,27 +596,50 @@ document.getElementById('schedule').addEventListener('click', async (ev) => {
     return;
   }
   if (!bookId && !cancelId) return;
-  haptic('medium');
+  const actionBtn = ev.target.closest(bookId ? '[data-book]' : '[data-cancel]');
+  if (actionBtn && actionBtn.disabled) return;
+  if (bookId) bookTraining(bookId, true);
+  else cancelTraining(cancelId);
+});
+
+// Запись/отмена показывают результат сразу, а ответ сервера уточняет карточку.
+// При ошибке карточка возвращается на место и предлагает повторить действие.
+async function bookTraining(id, willBook) {
+  const current = ITEMS[id] || SCHEDULE_DATA.find(t => t.id === id);
+  if (!current) return;
+  if (current._syncing) return;
+  const previous = JSON.parse(JSON.stringify(current));
+  haptic('light');
+  replaceTrainingCard(optimisticTraining(current, willBook));
   try {
-    if (bookId) {
-      const r = await api(`/api/trainings/${bookId}/book`, 'POST');
-      hapticNotify('success');
-      toast(r.message || 'Готово');
-    } else {
-      const r = await api(`/api/trainings/${cancelId}/cancel`, 'POST');
-      hapticNotify('success');
-      toast(r.promoted ? 'Отменено. Очередь обновлена.' : 'Заявка отменена');
+    const r = willBook
+      ? await api(`/api/trainings/${id}/book`, 'POST')
+      : await api(`/api/trainings/${id}/cancel`, 'POST');
+    if (!r.training || !replaceTrainingCard(r.training)) {
+      cacheClear();
+      await loadSchedule();
     }
-    cacheClear();
-    await loadSchedule();
+    if (!willBook && r.promoted) toast('Отменено. Очередь обновлена.');
   } catch (e) {
+    previous._flash = true;
+    delete previous._syncing;
+    if (!replaceTrainingCard(previous)) {
+      cacheClear();
+      await loadSchedule();
+    }
     hapticNotify('error');
     if (e.status === 403 && /телефон/i.test(e.message)) {
       openProfile();
+      toast(e.message);
+      return;
     }
-    toast(e.message);
+    toast('Не удалось. Карточка возвращена', {
+      label: 'Повторить',
+      onClick: () => bookTraining(id, willBook),
+    });
   }
-});
+}
+function cancelTraining(id) { return bookTraining(id, false); }
 
 async function loadTournamentHistory() {
   try {
@@ -571,7 +688,11 @@ function openParticipants(id) {
     `${t.participants.length} из ${t.capacity} мест` + (wait ? ` · в очереди: ${wait}` : '');
   participantsList.innerHTML = t.participants.length
     ? t.participants.map(p => `
-      <button type="button" class="part-row" data-profile-token="${esc(p.profile_token || '')}">
+      <button type="button" class="part-row" data-profile-token="${esc(p.profile_token || '')}"
+        data-profile-name="${esc(p.first_name || '')}"
+        data-profile-avatar="${esc(p.avatar_url || '')}"
+        data-profile-emoji="${esc(p.avatar_emoji || '')}"
+        data-level="${esc(p.skill_level || '')}">
         ${avatarHtml(p.first_name, p.avatar_url, false, p.avatar_emoji)}
         <span class="part-row__text">
           <span class="part-row__name">${esc(p.first_name)}</span>
@@ -596,7 +717,7 @@ participantsList.addEventListener('click', ev => {
   const row = ev.target.closest('[data-profile-token]');
   if (!row || !row.dataset.profileToken) return;
   closeParticipants();
-  openPlayerProfile(row.dataset.profileToken);
+  openPlayerProfile(row.dataset.profileToken, profilePreviewFrom(row));
 });
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && participantsSheet.classList.contains('is-open')) closeParticipants();
@@ -611,7 +732,8 @@ let MSG_BEFORE = null;
 let MSG_LAST_ID = 0;
 let MSG_HAS_MORE = false;
 let MSG_POLL = null;
-let MSG_PENDING = null;  // {text, client_id} — ключ повтора той же отправки
+let MSG_POLL_GEN = 0;
+const MSG_OUTBOX = new Map();  // client_id -> оптимистично отправленное сообщение
 let MSG_VIEW = 'thread';
 let MSG_THREADS = [];
 
@@ -782,7 +904,8 @@ async function loadMsgThread(older = false) {
     }
     MSG_HAS_MORE = data.has_more;
     syncLoadEarlier();
-    syncMsgUnread();
+    if (typeof data.unread === 'number') setMsgUnread(data.unread);
+    else syncMsgUnread();
     // Открытие чата отмечает прочтение на сервере — обновляем список, чтобы
     // бейджи в нём не отставали, если пользователь вернётся назад.
     if (MSG_THREADS.length) loadMsgConversations(false);
@@ -815,16 +938,26 @@ async function pollMsgThread() {
       else msgShowJump();
       MSG_LAST_ID = data.messages[data.messages.length - 1].id;
     }
-    syncMsgUnread();
+    if (typeof data.unread === 'number') setMsgUnread(data.unread);
+    else syncMsgUnread();
   } catch (e) { /* следующий опрос повторит */ }
 }
 
+async function pollMsgThreadLoop(gen) {
+  if (!MSG_POLL || gen !== MSG_POLL_GEN) return;
+  await pollMsgThread();
+  if (MSG_POLL && gen === MSG_POLL_GEN) {
+    MSG_POLL = setTimeout(() => pollMsgThreadLoop(gen), 15000);
+  }
+}
 function startMsgPolling() {
   stopMsgPolling();
-  MSG_POLL = setInterval(pollMsgThread, 15000);
+  const gen = MSG_POLL_GEN;
+  MSG_POLL = setTimeout(() => pollMsgThreadLoop(gen), 15000);
 }
 function stopMsgPolling() {
-  if (MSG_POLL) clearInterval(MSG_POLL);
+  MSG_POLL_GEN += 1;
+  if (MSG_POLL) clearTimeout(MSG_POLL);
   MSG_POLL = null;
 }
 
@@ -841,7 +974,7 @@ function openMsgThread(peerId) {
   MSG_BEFORE = null;
   MSG_LAST_ID = 0;
   MSG_HAS_MORE = false;
-  MSG_PENDING = null;
+  MSG_OUTBOX.clear();
   showMsgThread();
   restoreMsgDraft();
   loadMsgThread();
@@ -855,7 +988,7 @@ function openMsg(trainingId, peerId) {
   MSG_BEFORE = null;
   MSG_LAST_ID = 0;
   MSG_HAS_MORE = false;
-  MSG_PENDING = null;
+  MSG_OUTBOX.clear();
   msgSheet.classList.add('is-open');
   haptic('light');
   showMsgThread();
@@ -885,53 +1018,102 @@ document.querySelectorAll('[data-msg-close]').forEach(el =>
   el.addEventListener('click', closeMsg));
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMsg(); });
 document.getElementById('msg-text').addEventListener('input', saveMsgDraft);
-document.getElementById('msg-send').addEventListener('click', async () => {
+function refreshMsgOutbox(clientId) {
+  const item = MSG_OUTBOX.get(clientId);
+  if (!item) return;
+  const bubble = findChatBubble(msgLog(), clientId);
+  if (bubble) bubble.outerHTML = chatBubbleHtml(item);
+}
+async function deliverMsg(item) {
+  item.pending = true;
+  item.failed = false;
+  refreshMsgOutbox(item.client_id);
+  try {
+    const data = await api('/api/messages/coach', 'POST', {
+      text: item.text,
+      training_id: item.training_id,
+      peer_id: item.peer_id,
+      client_id: item.client_id,
+    });
+    const bubble = findChatBubble(msgLog(), item.client_id);
+    MSG_OUTBOX.delete(item.client_id);
+    const sent = {
+      id: data.message_id, from_me: true, text: item.text,
+      created_at: item.created_at, pending: false, failed: false,
+    };
+    if (bubble) {
+      const existing = msgLog().querySelector(`[data-message-id="${data.message_id}"]`);
+      if (existing && existing !== bubble) bubble.remove();
+      else bubble.outerHTML = chatBubbleHtml(sent);
+    }
+    MSG_LAST_ID = Math.max(MSG_LAST_ID, data.message_id || 0);
+  } catch (e) {
+    item.pending = false;
+    item.failed = true;
+    refreshMsgOutbox(item.client_id);
+    hapticNotify('error');
+  }
+}
+document.getElementById('msg-send').addEventListener('click', () => {
   const ta = document.getElementById('msg-text');
   const text = ta.value.trim();
   if (!text) { toast('Введите сообщение'); return; }
-  // Ключ стабилен между повторами одного и того же текста: сервер не создаст дубль.
-  if (!MSG_PENDING || MSG_PENDING.text !== text) {
-    MSG_PENDING = { text, client_id: newClientId() };
-  }
-  const btn = document.getElementById('msg-send');
-  btn.disabled = true;
-  btn.textContent = 'Отправка…';
-  try {
-    const body = { text, training_id: MSG_TRAINING, peer_id: MSG_PEER, client_id: MSG_PENDING.client_id };
-    const data = await api('/api/messages/coach', 'POST', body);
-    hapticNotify('success');
-    toast('Сообщение отправлено');
-    ta.value = '';
-    MSG_PENDING = null;
-    saveMsgDraft();
-    if (!data.duplicate) {
-      const log = msgLog();
-      const empty = log.querySelector('.chat-empty');
-      if (empty) empty.remove();
-      const now = Math.floor(Date.now() / 1000);
-      log.insertAdjacentHTML('beforeend', chatMessagesHtml([
-        { id: data.message_id, from_me: true, text, created_at: now },
-      ], ''));
-      log.scrollTop = log.scrollHeight;
-      MSG_LAST_ID = Math.max(MSG_LAST_ID, data.message_id || 0);
+  const trainingId = MSG_TRAINING;
+  const peerId = MSG_PEER;
+  ta.value = '';
+  saveMsgDraft();
+  haptic('light');
+  let item = null;
+  for (const pending of MSG_OUTBOX.values()) {
+    if (pending.failed && pending.text === text &&
+        pending.training_id === trainingId && pending.peer_id === peerId) {
+      item = pending;
+      break;
     }
-  } catch (e) {
-    hapticNotify('error');
-    toast(e.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Отправить';
   }
+  const log = msgLog();
+  if (!item) {
+    item = {
+      client_id: newClientId(),
+      text,
+      training_id: trainingId,
+      peer_id: peerId,
+      created_at: Math.floor(Date.now() / 1000),
+      from_me: true,
+      pending: true,
+      failed: false,
+    };
+    MSG_OUTBOX.set(item.client_id, item);
+    const empty = log.querySelector('.chat-empty');
+    if (empty) empty.remove();
+    log.insertAdjacentHTML('beforeend', chatBubbleHtml(item));
+  }
+  log.scrollTop = log.scrollHeight;
+  deliverMsg(item);
+});
+msgLog().addEventListener('click', (ev) => {
+  const retry = ev.target.closest('[data-chat-retry]');
+  if (!retry) return;
+  const item = MSG_OUTBOX.get(retry.getAttribute('data-chat-retry') || '');
+  if (!item || item.pending) return;
+  haptic('light');
+  deliverMsg(item);
 });
 
 // Бейдж непрочитанных у кнопки «Написать тренеру».
+function setMsgUnread(count) {
+  const badge = document.getElementById('msg-unread');
+  if (!badge) return;
+  const n = Math.max(0, Number(count) || 0);
+  badge.hidden = !n;
+  badge.textContent = n > 99 ? '99+' : String(n);
+}
 async function syncMsgUnread() {
   const badge = document.getElementById('msg-unread');
   if (!badge) return;
   try {
     const data = await api('/api/messages/unread');
-    badge.hidden = !data.count;
-    badge.textContent = data.count > 99 ? '99+' : String(data.count);
+    setMsgUnread(data.count);
   } catch (e) { /* бейдж не критичен */ }
 }
 setInterval(() => { if (!document.hidden) syncMsgUnread(); }, 60000);

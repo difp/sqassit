@@ -209,6 +209,11 @@
       min-width: 0; max-width: 100%; overflow-wrap: anywhere;
     }
     .card + .card { margin-top: var(--space-3); }
+    .card.is-flash { animation: card-flash .45s var(--ease); }
+    @keyframes card-flash {
+      0% { box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); }
+      100% { box-shadow: var(--shadow-1); }
+    }
     .card--compact { padding: 12px 14px; }
     .card--list { padding: 2px 14px; }
     .card--form { padding: 14px; }
@@ -222,10 +227,24 @@
       font: inherit; font-size: 14px; font-weight: 600; letter-spacing: -.005em;
       cursor: pointer;
       background: var(--surface); color: var(--accent-ink);
-      transition: transform .15s var(--ease), opacity .15s ease, background .15s ease;
+      transition: transform .08s var(--ease), opacity .15s ease, background .15s ease;
     }
     .btn:active { transform: scale(.97); }
     .btn:disabled { opacity: .45; pointer-events: none; }
+    .btn.is-syncing:disabled { opacity: 1; pointer-events: none; }
+    .btn.is-syncing::before {
+      content: ""; width: 14px; height: 14px; flex: none; display: inline-block;
+      border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+      animation: spin .7s linear infinite;
+    }
+    .spinner {
+      width: 14px; height: 14px; flex: none; display: inline-block;
+      border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+      animation: spin .7s linear infinite;
+      vertical-align: -2px;
+    }
+    .spinner--sm { width: 12px; height: 12px; border-width: 2px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
     .btn--primary {
       background: var(--accent); border-color: transparent; color: var(--on-accent);
       box-shadow: 0 6px 16px rgba(15, 111, 197, .22);
@@ -233,7 +252,7 @@
     [data-theme="dark"] .btn--primary { box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
     .btn--danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
     .btn--block { width: 100%; }
-    .btn--sm { min-height: 36px; font-size: 13px; border-radius: var(--radius-sm); padding: 0 12px; }
+    .btn--sm { min-height: 44px; font-size: 13px; border-radius: var(--radius-sm); padding: 0 12px; }
     .btn > svg { width: 18px; height: 18px; flex: none; }
     /* Поле в фокусе уже обведено border + мягким кольцом: второй контур
        (focus-visible) давал двойную рамку вокруг textarea в шторке. */
@@ -248,7 +267,7 @@
     }
 
     .icon-btn {
-      flex: none; width: 40px; height: 40px; border: 0; border-radius: var(--radius-sm);
+      flex: none; width: 44px; height: 44px; border: 0; border-radius: var(--radius-sm);
       background: transparent; color: var(--danger);
       display: flex; align-items: center; justify-content: center; cursor: pointer;
     }
@@ -256,11 +275,11 @@
     .icon-btn svg { width: 20px; height: 20px; }
 
     .header-action {
-      width: 36px; height: 36px; flex: none; border: 0; border-radius: 50%;
+      width: 44px; height: 44px; flex: none; border: 0; border-radius: 50%;
       background: var(--accent); color: var(--on-accent);
       display: flex; align-items: center; justify-content: center; cursor: pointer;
       box-shadow: 0 6px 16px rgba(15, 111, 197, .24);
-      transition: transform .15s ease-out, opacity .15s ease;
+      transition: transform .08s ease-out, opacity .15s ease;
     }
     .header-action:active { transform: scale(.94); }
     .header-action svg { width: 19px; height: 19px; }
@@ -626,14 +645,23 @@
     .tab__pin[hidden] { display: none; }
 
     /* ===== Bottom sheet ===== */
-    .sheet { position: fixed; inset: 0; z-index: 50; display: none; }
-    .sheet.is-open { display: block; }
+    /* Шторка анимируется через visibility/transform: display:none не даёт
+       transition сработать, и панель появлялась рывком. */
+    .sheet {
+      position: fixed; inset: 0; z-index: 50;
+      visibility: hidden; pointer-events: none;
+      transition: visibility 0s linear .24s;
+    }
+    .sheet.is-open {
+      visibility: visible; pointer-events: auto;
+      transition: visibility 0s linear 0s;
+    }
     /* Пока шторка открыта, страница под ней стоит на месте: иначе фон
        прокручивается пальцем и после закрытия всё «съезжает». */
     html.has-sheet, html.has-sheet body { overflow: hidden; }
     .sheet__backdrop {
       position: absolute; inset: 0; background: var(--scrim);
-      opacity: 0; transition: opacity .22s; touch-action: none;
+      opacity: 0; transition: opacity .2s ease; touch-action: none;
     }
     .sheet.is-open .sheet__backdrop { opacity: 1; }
     .sheet__panel {
@@ -644,13 +672,14 @@
       padding: 8px var(--space-4) calc(20px + var(--safe-bottom));
       max-height: 92vh; max-height: 92dvh;
       overflow-y: auto; overscroll-behavior: contain;
-      transform: translateY(100%); transition: transform .26s var(--ease);
+      transform: translateY(100%); transition: transform .24s var(--ease);
+      will-change: transform;
     }
     .sheet.is-open .sheet__panel { transform: translateY(0); }
     .sheet__handle { width: 36px; height: 4px; border-radius: 2px; background: var(--surface-3); margin: 6px auto 14px; }
     .sheet__close {
-      position: absolute; top: 10px; right: 12px; z-index: 3;
-      width: 34px; height: 34px; border: 0; border-radius: 50%;
+      position: absolute; top: 8px; right: 10px; z-index: 3;
+      width: 44px; height: 44px; border: 0; border-radius: 50%;
       background: var(--surface-2); color: var(--text-2);
       font-size: 22px; line-height: 1; cursor: pointer;
       display: flex; align-items: center; justify-content: center;
@@ -667,7 +696,7 @@
     .chat-head__name { font-size: 16px; font-weight: 600; line-height: 1.25; }
     .chat-head__sub { font-size: 12px; color: var(--text-3); }
     .chat-back {
-      flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%;
+      flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%;
       background: var(--surface-2); color: var(--text);
       font-size: 20px; line-height: 1; cursor: pointer;
     }
@@ -892,7 +921,17 @@
       white-space: pre-wrap; overflow-wrap: anywhere;
     }
     .chat-bubble--me { align-self: flex-end; background: var(--chat-out); color: var(--chat-out-text); }
+    .chat-bubble--pending { opacity: .72; }
+    .chat-bubble--failed { border: 1px solid var(--danger); }
     .chat-bubble__text { display: block; }
+    .chat-status {
+      display: block; margin-top: 3px; text-align: right;
+      font-size: 11px; line-height: 1.2; opacity: .8;
+    }
+    .chat-status__retry {
+      border: 0; background: transparent; color: inherit; font: inherit;
+      text-decoration: underline; cursor: pointer; padding: 0;
+    }
     .chat-time {
       display: block; margin-top: 2px; text-align: right;
       font-size: 11px; line-height: 1; opacity: .55;
@@ -1038,6 +1077,8 @@
     .skeleton + .skeleton { margin-top: 12px; }
     .skeleton--row { width: 100%; height: 46px; border-radius: var(--radius-sm); }
     .skeleton--row + .skeleton--row { margin-top: 8px; }
+    .skeleton--line { height: 13px; border-radius: 6px; margin-top: 8px; }
+    .skeleton--line + .skeleton--line { margin-top: 8px; }
     .coach-row .skeleton { flex: 1; }
 
     /* ===== Загрузка в духе loading.dev: тонкая дуга + мяч с двумя точками ===== */
@@ -1143,10 +1184,11 @@
       .quote-card blockquote { font-size: 12.5px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+      *, *::before, *::after { transition-duration: .01ms !important; transition-delay: 0s !important; animation-duration: .01ms !important; }
       .btn:active, .header-action:active, .chip:active { transform: none; }
       .squash-loader__ring { animation: none; }
       .header-action.is-loading svg { animation: none; }
+      .card.is-flash { animation: none; }
     }
   </style>
 </head>
@@ -1790,6 +1832,31 @@
     }
     // Пузыри сообщений: исходящие справа тёмные, входящие слева светлые.
     // Разметка общая для игрока и тренера, поэтому не расходится.
+    function chatBubbleHtml(m) {
+      // Оптимистично добавленное сообщение: статус и ключ для повтора.
+      const status = m.pending
+        ? '<span class="chat-status">отправляется…</span>'
+        : m.failed
+          ? `<span class="chat-status">Не отправлено · <button type="button" class="chat-status__retry" data-chat-retry="${esc(m.client_id || '')}">Повторить</button></span>`
+          : (m.from_me ? '<span class="chat-status">✓</span>' : '');
+      const classes = 'chat-bubble' + (m.from_me ? ' chat-bubble--me' : '') +
+        (m.pending ? ' chat-bubble--pending' : '') +
+        (m.failed ? ' chat-bubble--failed' : '');
+      return `<div class="${classes}" data-message-id="${esc(m.id == null ? '' : m.id)}"` +
+        `${m.client_id ? ` data-client-id="${esc(m.client_id)}"` : ''}>` +
+        `<span class="chat-bubble__text">${esc(m.text)}</span>` +
+        `<span class="chat-time">${chatTime(m.created_at)}</span>` +
+        status +
+        `</div>`;
+    }
+    function findChatBubble(root, clientId) {
+      if (!root || !clientId) return null;
+      const nodes = root.querySelectorAll('[data-client-id]');
+      for (const node of nodes) {
+        if (node.getAttribute('data-client-id') === clientId) return node;
+      }
+      return null;
+    }
     function chatMessagesHtml(messages, emptyText) {
       if (!messages || !messages.length) {
         return `<div class="chat-empty">${esc(emptyText || 'Сообщений пока нет.')}</div>`;
@@ -1802,10 +1869,7 @@
           html += `<div class="chat-day">${esc(day)}</div>`;
           lastDay = day;
         }
-        html += `<div class="chat-bubble ${m.from_me ? 'chat-bubble--me' : ''}">` +
-          `<span class="chat-bubble__text">${esc(m.text)}</span>` +
-          `<span class="chat-time">${chatTime(m.created_at)}</span>` +
-          `</div>`;
+        html += chatBubbleHtml(m);
       });
       return html;
     }
@@ -1894,9 +1958,53 @@
         return `<span${idAttr} class="avatar avatar--animal ${small ? 'avatar--sm' : ''}" aria-label="${esc(name)}">${esc(emoji)}</span>`;
       }
       const initial = esc((name || '?').trim().charAt(0).toUpperCase());
-      return `<span${idAttr} class="avatar ${small ? 'avatar--sm' : ''}">${initial}` +
-             `<img src="${esc(url)}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span>`;
+      const image = url
+        ? `<img src="${esc(url)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
+        : '';
+      return `<span${idAttr} class="avatar ${small ? 'avatar--sm' : ''}">${initial}${image}</span>`;
     }
+
+    // Короткая подсветка карточки, которую только что обновили точечно.
+    function flashCard(el) {
+      if (!el) return;
+      el.classList.remove('is-flash');
+      void el.offsetWidth;
+      el.classList.add('is-flash');
+    }
+    window.flashCard = flashCard;
+
+    // Busy-состояние кнопки: спиннер рисует CSS, подпись остаётся на месте.
+    function setBusy(btn, busy) {
+      if (!btn) return;
+      if (busy) {
+        if (!btn.classList.contains('is-syncing')) {
+          btn.dataset.wasDisabled = btn.disabled ? '1' : '';
+        }
+        btn.disabled = true;
+        btn.classList.add('is-syncing');
+        btn.setAttribute('aria-busy', 'true');
+      } else {
+        btn.classList.remove('is-syncing');
+        btn.removeAttribute('aria-busy');
+        btn.disabled = btn.dataset.wasDisabled === '1';
+        delete btn.dataset.wasDisabled;
+      }
+    }
+    window.setBusy = setBusy;
+
+    // Превью профиля из уже известных данных карточки (имя/аватар/уровень).
+    function profilePreviewFrom(el) {
+      if (!el) return null;
+      const name = el.getAttribute('data-profile-name');
+      if (!name) return null;
+      return {
+        first_name: name,
+        avatar_url: el.getAttribute('data-profile-avatar') || '',
+        avatar_emoji: el.getAttribute('data-profile-emoji') || '',
+        skill_level: el.getAttribute('data-level') || '',
+      };
+    }
+    window.profilePreviewFrom = profilePreviewFrom;
 
     // Публичный профиль игрока: имя/животное, фото и «о себе».
     const publicProfileSheet = document.getElementById('public-profile-sheet');
@@ -1906,27 +2014,46 @@
       publicProfileSheet.classList.remove('is-open');
     }
 
-    async function openPlayerProfile(token) {
+    function publicProfileHtml(p, aboutHtml) {
+      const username = p.username ? '<div class="hint">' + usernameLink(p.username) + '</div>' : '';
+      return `
+        <div class="public-profile">
+          ${avatarHtml(p.first_name, p.avatar_url, false, p.avatar_emoji)}
+          <div class="public-profile__text">
+            <div class="public-profile__name">${esc(p.first_name || 'Игрок')}</div>
+            ${username}
+            ${p.skill_level ? `<div class="hint">Уровень: ${esc(p.skill_level)}</div>` : ''}
+            <div class="public-profile__about" data-profile-about>${aboutHtml}</div>
+          </div>
+        </div>`;
+    }
+
+    async function openPlayerProfile(token, preview) {
       if (!token) return;
       publicProfileSheet.classList.add('is-open');
-      publicProfileContent.innerHTML = loaderHtml('Загружаем профиль…');
       haptic('light');
+      const hasPreview = !!(preview && preview.first_name);
+      if (hasPreview) {
+        publicProfileContent.innerHTML = publicProfileHtml(
+          preview,
+          '<span class="skeleton skeleton--line"></span><span class="skeleton skeleton--line" style="width:70%"></span>'
+        );
+      } else {
+        publicProfileContent.innerHTML = loaderHtml('Загружаем профиль…');
+      }
       try {
         const data = await api('/api/players/' + encodeURIComponent(token));
         const p = data.profile;
-        const username = p.username ? '<div class="hint">' + usernameLink(p.username) + '</div>' : '';
-        publicProfileContent.innerHTML = `
-          <div class="public-profile">
-            ${avatarHtml(p.first_name, p.avatar_url, false, p.avatar_emoji)}
-            <div class="public-profile__text">
-              <div class="public-profile__name">${esc(p.first_name)}</div>
-              ${username}
-              ${p.skill_level ? `<div class="hint">Уровень: ${esc(p.skill_level)}</div>` : ''}
-              <div class="public-profile__about">${esc(p.about || 'Описание пока не заполнено.')}</div>
-            </div>
-          </div>`;
+        publicProfileContent.innerHTML = publicProfileHtml(
+          p, esc(p.about || 'Описание пока не заполнено.')
+        );
       } catch (e) {
-        publicProfileContent.innerHTML = `<div class="hint" style="padding:12px 0">${esc(e.message)}</div>`;
+        if (hasPreview) {
+          const about = publicProfileContent.querySelector('[data-profile-about]');
+          if (about) about.textContent = e.message;
+        } else {
+          publicProfileContent.innerHTML = `<div class="hint" style="padding:12px 0">${esc(e.message)}</div>`;
+        }
       }
     }
 
