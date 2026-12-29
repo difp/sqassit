@@ -1873,19 +1873,29 @@
       }
     });
 
-    // Короткий session-cache для мгновенного повторного открытия страниц.
-    // Он живёт только в текущей сессии WebView и сбрасывается после действий.
-    const CACHE_TTL_MS = 5 * 60 * 1000;
-    const CACHE_PREFIX = 'sqassit:cache:';
+    // Локальный кэш для мгновенного повторного открытия: прошлый снимок
+    // рисуется сразу, свежие данные догружаются в фоне. Ключ привязан к
+    // пользователю и версии ассетов, чтобы после деплоя не показать старое.
+    const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+    const CACHE_PREFIX = 'sqassit:cache:{{ asset_version }}:';
     function cacheUserKey() {
       try {
         const user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
-        return user && user.id ? String(user.id) : 'anon';
-      } catch (e) { return 'anon'; }
+        if (user && user.id) return String(user.id);
+        // SDK грузится асинхронно: пока его нет, берём id из initData в hash.
+        const raw = String(INIT_DATA || '').split('&').find(p => p.startsWith('user='));
+        if (raw) {
+          let payload = raw.slice(5);
+          try { payload = decodeURIComponent(payload); } catch (e) {}
+          const parsed = JSON.parse(payload);
+          if (parsed && parsed.id) return String(parsed.id);
+        }
+      } catch (e) { /* некорректный initData */ }
+      return 'anon';
     }
     function cacheRead(name) {
       try {
-        const raw = sessionStorage.getItem(
+        const raw = localStorage.getItem(
           CACHE_PREFIX + name + ':' + cacheUserKey()
         );
         if (!raw) return null;
@@ -1896,7 +1906,7 @@
     }
     function cacheWrite(name, value) {
       try {
-        sessionStorage.setItem(
+        localStorage.setItem(
           CACHE_PREFIX + name + ':' + cacheUserKey(),
           JSON.stringify({ t: Date.now(), v: value })
         );
@@ -1905,11 +1915,11 @@
     function cacheClear() {
       try {
         const keys = [];
-        for (let i = 0; i < sessionStorage.length; i++) {
-          const key = sessionStorage.key(i);
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
           if (key && key.startsWith(CACHE_PREFIX)) keys.push(key);
         }
-        keys.forEach(key => sessionStorage.removeItem(key));
+        keys.forEach(key => localStorage.removeItem(key));
       } catch (e) { /* ignore */ }
     }
 

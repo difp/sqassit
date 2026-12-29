@@ -9,6 +9,10 @@ import time
 import weakref
 from datetime import datetime
 
+from . import aiogram_fast
+
+aiogram_fast.install()
+
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command

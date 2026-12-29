@@ -103,6 +103,23 @@ def test_telegram_script_is_versioned() -> None:
     assert "/static/telegram-web-app.js?v={{ asset_version }}" in html
 
 
+def test_local_cache_paints_schedule_instantly_and_revalidates() -> None:
+    base = BASE.read_text()
+    index = INDEX.read_text()
+
+    # Повторное открытие рисует прошлый снимок сразу из localStorage, даже
+    # если Telegram SDK ещё не загрузился: id пользователя берём из initData.
+    assert "const CACHE_TTL_MS = 24 * 60 * 60 * 1000;" in base
+    assert "const CACHE_PREFIX = 'sqassit:cache:{{ asset_version }}:';" in base
+    assert "localStorage.getItem(" in base
+    assert "split('&').find(p => p.startsWith('user='))" in base
+    assert "const cachedCoach = cacheRead('schedule-coach');" in index
+    assert "cacheWrite('schedule-coach', data.trainings);" in index
+    assert "renderCoachTrainings(cachedCoach);" in index
+    # Стартовый экран не ждёт медленный запрос пробок.
+    assert "loadTraffic();\nPromise.allSettled([loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS })]).then(() => {" in index
+
+
 def test_telegram_sdk_is_async_and_init_data_has_hash_fallback() -> None:
     html = BASE.read_text()
 
@@ -156,6 +173,22 @@ def test_coach_sections_moved_to_profile_without_crm_jargon() -> None:
     ):
         assert f'id="{sheet_id}"' in html
     assert "openCoachToolSheet" in html
+
+
+def test_coach_active_view_has_no_stale_loading_placeholder() -> None:
+    html = INDEX.read_text()
+
+    # Активные занятия тренера рисуются в #schedule; заглушка «Загружаем
+    # занятия…» в панели не должна оставаться под переключателем навсегда.
+    assert '<div id="coach-list" hidden></div>' in html
+    assert "Загружаем занятия…" not in html
+    assert "function setCoachViewVisibility(view)" in html
+    assert "setCoachViewVisibility('active');" in html
+    coach_render = html.split("function renderCoachTrainings", 1)[1].split(
+        "function deletedCoachCard", 1
+    )[0]
+    assert "hideAppLoader();" in coach_render
+    assert "setCoachViewVisibility('active');" in coach_render
 
 
 def test_background_refresh_does_not_supersede_initial_schedule() -> None:

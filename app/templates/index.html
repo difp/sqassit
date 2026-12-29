@@ -69,7 +69,7 @@
     <button type="button" data-coach-view="history">История</button>
     <button type="button" data-coach-view="deleted">Корзина</button>
   </div>
-  <div id="coach-list"><div class="hint" style="padding:10px 0">Загружаем занятия…</div></div>
+  <div id="coach-list" hidden></div>
   <div id="coach-moderation-log-wrap" hidden>
     <p class="hint">Журнал действий тренера по своим занятиям.</p>
     <div id="coach-moderation-log"></div>
@@ -739,7 +739,29 @@ function coachTrainingCard(t, own = true) {
   </div>`;
 }
 
+// Активные занятия тренера рисуются в общем списке #schedule, а история и
+// корзина — в #coach-list под переключателем. Показываем только один список:
+// иначе в панели навсегда остаётся устаревшая заглушка загрузки.
+function setCoachViewVisibility(view) {
+  const isActive = view === 'active';
+  const listBox = document.getElementById('coach-list');
+  const scheduleBox = document.getElementById('schedule');
+  const emptyBox = document.getElementById('empty');
+  const loadingBox = document.getElementById('loading');
+  if (listBox) {
+    listBox.hidden = isActive;
+    if (isActive) listBox.innerHTML = '';
+  }
+  if (scheduleBox) scheduleBox.hidden = !isActive;
+  if (!isActive) {
+    if (emptyBox) emptyBox.hidden = true;
+    if (loadingBox) loadingBox.hidden = true;
+  }
+}
+
 function renderCoachTrainings(trainings) {
+  setCoachViewVisibility('active');
+  hideAppLoader();
   const loading = document.getElementById('loading');
   if (loading) loading.hidden = true;
   const schedule = document.getElementById('schedule');
@@ -903,12 +925,22 @@ async function loadSchedule({ background = false, timeout = REQUEST_TIMEOUT_MS }
   if (background && (scheduleLoading || !initialScheduleDone)) return;
   const request = ++scheduleRequest;
   scheduleLoading = true;
-  const cached = cacheRead('schedule');
+  const cachedCoach = cacheRead('schedule-coach');
+  const cachedPlayer = cacheRead('schedule');
+  const cached = cachedCoach || cachedPlayer;
   if (cached && !background) {
     // Показываем прошлый снимок сразу, свежие данные догружаем следом.
     // Битый кэш от прошлой версии не должен оставить scheduleLoading=true.
     try {
-      renderSchedule(cached);
+      if (cachedCoach) {
+        stateIsCoach = true;
+        COACH_VIEW = COACH_VIEW || 'active';
+        const panel = document.getElementById('coach-panel');
+        if (panel) panel.hidden = false;
+        renderCoachTrainings(cachedCoach);
+      } else {
+        renderSchedule(cached);
+      }
     } catch (e) { /* перерисуем после ответа API */ }
   }
   if (!background) {
@@ -921,9 +953,13 @@ async function loadSchedule({ background = false, timeout = REQUEST_TIMEOUT_MS }
     if (data.mode === 'coach') {
       stateIsCoach = true;
       COACH_VIEW = COACH_VIEW || 'active';
-      renderCoachTrainings(data.trainings);
       const panel = document.getElementById('coach-panel');
       if (panel) panel.hidden = false;
+      // Фоновый опрос не должен выбивать тренера из «Истории»/«Корзины»
+      // обратно на список активных занятий.
+      if (background && COACH_VIEW !== 'active') return;
+      cacheWrite('schedule-coach', data.trainings);
+      renderCoachTrainings(data.trainings);
     } else {
       cacheWrite('schedule', data.trainings);
       renderSchedule(data.trainings);
@@ -1275,6 +1311,7 @@ async function loadCoachView(view) {
   COACH_VIEW = view;
   document.querySelectorAll('#coach-seg [data-coach-view]').forEach(b =>
     b.classList.toggle('is-active', b.getAttribute('data-coach-view') === view));
+  if (view !== 'active') setCoachViewVisibility(view);
   try {
     const url = view === 'active' ? '/api/coach/trainings'
       : view === 'history' ? '/api/coach/history' : '/api/coach/deleted';
@@ -1287,6 +1324,7 @@ async function loadCoachView(view) {
       coachList.innerHTML = data.trainings.length
         ? data.trainings.map(t => view === 'deleted' ? deletedCoachCard(t) : coachTrainingCard(t, false)).join('')
         : '<div class="empty empty--inline"><div>Пусто</div></div>';
+      hideAppLoader();
     }
   } catch (e) { toast(e.message); }
 }
@@ -1422,8 +1460,11 @@ async function loadCoachRegistry() {
 document.getElementById('coach-seg')?.addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-coach-view]');
   if (btn) {
-    if (btn.getAttribute('data-coach-view') === 'active') { COACH_VIEW = 'active'; loadSchedule({ background: false }); }
-    else loadCoachView(btn.getAttribute('data-coach-view'));
+    if (btn.getAttribute('data-coach-view') === 'active') {
+      COACH_VIEW = 'active';
+      setCoachViewVisibility('active');
+      loadSchedule({ background: false });
+    } else loadCoachView(btn.getAttribute('data-coach-view'));
   }
 });
 document.getElementById('coach-create-btn')?.addEventListener('click', () => {
@@ -2337,9 +2378,10 @@ window.PAGE_REFRESH = async () => {
   syncMsgUnread();
 };
 
-// Экран загрузки снимаем, как только отрисовано расписание: профиль и история
-// догружаются в фоне и не должны задерживать первый экран.
-Promise.allSettled([loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS }), loadTraffic()]).then(() => {
+// Экран загрузки снимаем, как только отрисовано расписание: профиль, история
+// и пробки догружаются в фоне и не должны задерживать первый экран.
+loadTraffic();
+Promise.allSettled([loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS })]).then(() => {
   hideAppLoader();
   syncMsgUnread();
   const params = new URLSearchParams(location.search);
