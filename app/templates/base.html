@@ -504,9 +504,14 @@
     .day-label {
       position: sticky; top: calc(var(--safe-top) + 58px); z-index: 10;
       background: var(--bg); padding: 8px 2px 8px; margin: 0 -2px 8px;
-      display: flex; align-items: baseline; justify-content: space-between;
-      font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
-      color: var(--text-3);
+      display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+      /* День недели — тот же масштаб, что и время занятия. */
+      font-size: 22px; font-weight: 600; line-height: 1.15; letter-spacing: -.01em;
+      color: var(--text);
+    }
+    .day-label > span:first-child { text-transform: capitalize; }
+    .day-label > span:last-child {
+      font-size: 13px; font-weight: 500; color: var(--text-3); letter-spacing: 0;
     }
 
     /* ===== Полоса заполнения (тренер) ===== */
@@ -678,6 +683,19 @@
     .trip-depart { font-size: 18px; font-weight: 600; margin: 4px 0; }
     .chips--wrap { flex-wrap: wrap; }
     .coach-panel { margin-top: 16px; }
+    .coach-panel__head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap; margin-bottom: 8px;
+    }
+    .coach-panel__head .section-title { margin: 0; }
+    .coach-add-btn {
+      min-height: 36px; padding: 0 12px; border-radius: 999px;
+      border: 0; background: var(--accent-soft); color: var(--accent-ink);
+      font-size: 12.5px; font-weight: 600; box-shadow: none; white-space: nowrap;
+    }
+    .coach-add-btn[aria-expanded="true"] {
+      background: var(--accent); color: var(--on-accent);
+    }
     .coach-item-card { margin-top: 10px; }
     .coach-actions-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .coach-actions-row .btn { flex: 1 1 auto; }
@@ -1251,6 +1269,7 @@
       .segmented { padding: 2px; gap: 2px; }
       .segmented button { min-height: 30px; font-size: 10px; }
       .t-time { font-size: 19px; }
+      .day-label { font-size: 19px; }
       .t-title { font-size: 15px; }
       .t-meta, .t-names, .level { font-size: 12px; }
       .icon-btn { width: 30px; height: 30px; }
@@ -1911,6 +1930,11 @@
           JSON.stringify({ t: Date.now(), v: value })
         );
       } catch (e) { /* приватный режим / переполнение */ }
+    }
+    function cacheRemove(name) {
+      try {
+        localStorage.removeItem(CACHE_PREFIX + name + ':' + cacheUserKey());
+      } catch (e) { /* ignore */ }
     }
     function cacheClear() {
       try {

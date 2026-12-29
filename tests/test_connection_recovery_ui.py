@@ -113,7 +113,7 @@ def test_local_cache_paints_schedule_instantly_and_revalidates() -> None:
     assert "const CACHE_PREFIX = 'sqassit:cache:{{ asset_version }}:';" in base
     assert "localStorage.getItem(" in base
     assert "split('&').find(p => p.startsWith('user='))" in base
-    assert "const cachedCoach = cacheRead('schedule-coach');" in index
+    assert "const cachedCoach = (APP.me && !APP.me.is_coach) ? null : cacheRead('schedule-coach');" in index
     assert "cacheWrite('schedule-coach', data.trainings);" in index
     assert "renderCoachTrainings(cachedCoach);" in index
     # Стартовый экран не ждёт медленный запрос пробок.
@@ -173,6 +173,42 @@ def test_coach_sections_moved_to_profile_without_crm_jargon() -> None:
     ):
         assert f'id="{sheet_id}"' in html
     assert "openCoachToolSheet" in html
+
+
+def test_player_never_sees_coach_panel_and_coach_cache_is_dropped() -> None:
+    base = BASE.read_text()
+    index = INDEX.read_text()
+
+    # Панель скрыта в разметке, показывается только тренеру, а при ответе
+    # игрока принудительно скрывается и тренерский кэш удаляется.
+    assert '<section class="coach-panel" id="coach-panel" hidden>' in index
+    assert "const cachedCoach = (APP.me && !APP.me.is_coach) ? null : cacheRead('schedule-coach');" in index
+    assert "// Игрок не должен видеть тренерскую панель даже после смены роли." in index
+    assert "stateIsCoach = false;" in index
+    assert "if (panel) panel.hidden = true;" in index
+    assert "function cacheRemove(name)" in base
+    assert "cacheRemove('schedule-coach');" in index
+
+
+def test_coach_add_button_fits_panel_header_and_queue_badge_is_conditional() -> None:
+    base = BASE.read_text()
+    index = INDEX.read_text()
+
+    # Кнопка создания занятия — компактная акцентная пилюля в строке
+    # заголовка, а не тяжёлая primary-кнопка с тенью.
+    assert 'class="coach-panel__head"' in index
+    assert 'class="btn btn--sm coach-add-btn"' in index
+    assert ">Добавить занятие</button>" in index
+    assert "btn btn--sm btn--primary\" id=\"coach-create-btn\"" not in index
+    assert ".coach-add-btn {" in base
+    assert ".coach-add-btn[aria-expanded=\"true\"]" in base
+    # Бейдж очереди показывается только когда в ней кто-то есть.
+    assert "wait ? `<span class=\"badge badge--muted\">Очередь: ${wait}</span>` : ''" in index
+    assert "${badges ? `<div class=\"t-badges\">${badges}</div>` : ''}" in index
+    # День недели в заголовке дня — в масштабе времени занятия.
+    assert "font-size: 22px; font-weight: 600; line-height: 1.15; letter-spacing: -.01em;" in base
+    assert ".day-label > span:first-child { text-transform: capitalize; }" in base
+    assert ".day-label { font-size: 19px; }" in base
 
 
 def test_coach_active_view_has_no_stale_loading_placeholder() -> None:

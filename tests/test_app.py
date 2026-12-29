@@ -285,6 +285,9 @@ def test_coach_role_enforced(client):
     assert client.get("/api/me", headers=COACH).json()["user"]["is_coach"] is True
     r = client.post("/api/coach/trainings", headers=PLAYER, json=_future(3))
     assert r.status_code == 403
+    # Игрок не получает тренерский список занятий ни через UI-режим, ни через API.
+    assert client.get("/api/trainings", headers=PLAYER).json().get("mode") != "coach"
+    assert client.get("/api/coach/trainings", headers=PLAYER).status_code == 403
 
 
 def test_multi_coach_isolation(client):
