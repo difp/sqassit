@@ -103,6 +103,21 @@ def test_telegram_script_is_versioned() -> None:
     assert "/static/telegram-web-app.js?v={{ asset_version }}" in html
 
 
+def test_telegram_sdk_is_async_and_init_data_has_hash_fallback() -> None:
+    html = BASE.read_text()
+
+    # Зависший /static/telegram-web-app.js не должен блокировать парсер и
+    # оставлять экран «Загружаем…»: SDK подключается асинхронно, а initData
+    # до его загрузки берётся из #tgWebAppData.
+    assert '<script src="/static/telegram-web-app.js' not in html
+    assert "script.src = '/static/telegram-web-app.js?v={{ asset_version }}';" in html
+    assert "script.async = true;" in html
+    assert "function initDataFromLocationHash()" in html
+    assert "part.slice(0, eq) === 'tgWebAppData'" in html
+    assert "const INIT_DATA = fromTg || fromHash;" in html
+    assert "initTelegramWebApp();" in html
+
+
 def test_background_refresh_does_not_supersede_initial_schedule() -> None:
     html = INDEX.read_text()
 

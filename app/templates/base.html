@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Расписание · SQASSIT</title>
-  <link rel="preload" href="/static/telegram-web-app.js?v={{ asset_version }}" as="script">
   <script>
     // Отключаем восстановление позиции до того, как WebView успеет её
     // применить: иначе вкладка открывается с середины прошлой сессии.
@@ -1433,18 +1432,53 @@
     </div>
   </div>
 
-  <!-- Локальная копия: не блокирует первую отрисовку и не зависит от telegram.org. -->
-  <script src="/static/telegram-web-app.js?v={{ asset_version }}"></script>
+  <!-- SDK грузим асинхронно: даже если его запрос зависнет или упадёт,
+       страница не должна навсегда остаться на экране «Загружаем…».
+       initData до загрузки SDK берём из #tgWebAppData. -->
   <script>
-    const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
-    if (tg) {
+    let tg = null;
+    function initDataFromLocationHash() {
+      try {
+        const raw = String(location.hash || '').replace(/^#/, '');
+        if (!raw) return '';
+        for (const part of raw.split('&')) {
+          const eq = part.indexOf('=');
+          if (eq > 0 && part.slice(0, eq) === 'tgWebAppData') {
+            return decodeURIComponent(part.slice(eq + 1));
+          }
+        }
+      } catch (e) { /* некорректный hash */ }
+      return '';
+    }
+    function initTelegramWebApp() {
+      const next = (window.Telegram && window.Telegram.WebApp)
+        ? window.Telegram.WebApp : null;
+      if (!next || next === tg) return;
+      tg = next;
       try {
         tg.ready(); tg.expand();
         tg.setHeaderColor && tg.setHeaderColor('bg_color');
         tg.setBackgroundColor && tg.setBackgroundColor('bg_color');
         tg.enableClosingConfirmation && tg.enableClosingConfirmation();
       } catch (e) { /* старые версии клиента */ }
+      try { tg.onEvent && tg.onEvent('viewportChanged', pinTopWhileOpening); } catch (e) {}
+      try { tg.onEvent && tg.onEvent('themeChanged', syncTheme); } catch (e) {}
+      try { syncTheme(); } catch (e) {}
+      try {
+        tg.BackButton && tg.BackButton.onClick(() => { if (isTabsOpen()) closeTabs(); });
+      } catch (e) {}
     }
+    window.__initTelegramWebApp = initTelegramWebApp;
+    (function loadTelegramSdk() {
+      try {
+        const script = document.createElement('script');
+        script.src = '/static/telegram-web-app.js?v={{ asset_version }}';
+        script.async = true;
+        script.onload = () => { initTelegramWebApp(); };
+        script.onerror = () => {};
+        (document.head || document.documentElement).appendChild(script);
+      } catch (e) { /* работаем на initData из hash */ }
+    })();
 
     // Telegram раскрывает мини-приложение анимацией: высота WebView меняется
     // уже после первой отрисовки, и Chrome «удерживает якорь» — страница
@@ -1458,9 +1492,6 @@
     function pinTopWhileOpening() {
       if (!USER_SCROLLED) scrollAppToTop();
     }
-    try {
-      tg && tg.onEvent && tg.onEvent('viewportChanged', pinTopWhileOpening);
-    } catch (e) { /* старые версии клиента */ }
     [0, 120, 300, 700].forEach((ms) => setTimeout(pinTopWhileOpening, ms));
 
     function syncTheme() {
@@ -1469,19 +1500,20 @@
       document.documentElement.dataset.theme = scheme;
     }
     syncTheme();
-    try { tg && tg.onEvent && tg.onEvent('themeChanged', syncTheme); } catch (e) {}
 
-    // initData строго из Telegram Web App.
-    const fromTg = tg ? (tg.initData || '') : '';
+    // initData строго из Telegram Web App: из SDK, а пока он не загрузился —
+    // из параметров #tgWebAppData, которые Telegram добавляет к адресу.
+    const fromTg = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
+    const fromHash = initDataFromLocationHash();
     {% if allow_dev_init_data %}
     // DEV-режим (ALLOW_DEV_INIT_DATA=true): локальное превью вне Telegram.
     // Подпись всё равно проверяется на сервере HMAC-SHA256 — подделать нельзя.
     const fromUrl = new URLSearchParams(location.search).get('initData') || '';
     const fromStore = sessionStorage.getItem('initData') || '';
-    const INIT_DATA = fromTg || fromUrl || fromStore;
+    const INIT_DATA = fromTg || fromHash || fromUrl || fromStore;
     if (INIT_DATA) sessionStorage.setItem('initData', INIT_DATA);
     {% else %}
-    const INIT_DATA = fromTg;
+    const INIT_DATA = fromTg || fromHash;
     {% endif %}
     const DEV_INIT_DATA_ENABLED = {% if allow_dev_init_data %}true{% else %}false{% endif %};
 
@@ -2458,9 +2490,6 @@
       }
       if (isTabsOpen()) closeTabs();
     });
-    try {
-      tg && tg.BackButton && tg.BackButton.onClick(() => { if (isTabsOpen()) closeTabs(); });
-    } catch (e) {}
 
     function openExternal(url) {
       try { if (tg && tg.openLink) { tg.openLink(url); return; } } catch (e) {}
@@ -2882,6 +2911,7 @@
       else location.href = '/?profile=1';
     });
     APP.ready.then(paintHeaderAvatar);
+    initTelegramWebApp();
   </script>
   {% block scripts %}{% endblock %}
 </body>
