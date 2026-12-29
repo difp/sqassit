@@ -682,22 +682,29 @@
     .coach-actions-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .coach-actions-row .btn { flex: 1 1 auto; }
 
-    /* ===== Вращающийся мяч на вкладке «Матч» ===== */
-    .match-hero { display: flex; justify-content: center; padding: 8px 0 14px; }
-    .match-ball {
-      position: relative; width: 56px; height: 56px; border-radius: 50%;
-      background: radial-gradient(circle at 34% 30%, #2b2f36, #0b0c0e 72%);
-      box-shadow: 0 6px 16px rgba(0, 0, 0, .28);
-      animation: match-ball-spin 3.4s linear infinite;
+    /* ===== Маленький сквош-мяч на вкладке «Матч» ===== */
+    .tab-ball {
+      position: relative; width: 20px; height: 20px; flex: none;
+      border-radius: 50%; overflow: hidden;
+      background: #232A34;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14);
     }
-    .match-ball__dot {
-      position: absolute; width: 9px; height: 9px; border-radius: 50%;
-      background: #ffd60a; top: 50%; left: 50%; margin: -4.5px 0 0 -4.5px;
+    .tab-ball__spin {
+      position: absolute; inset: 0; border-radius: 50%;
+      animation: tab-ball-spin 5.4s linear infinite;
+      transform-origin: 50% 50%;
     }
-    .match-ball__dot--a { transform: translateY(-17px); }
-    .match-ball__dot--b { transform: translateY(17px); }
-    @keyframes match-ball-spin { to { transform: rotate(360deg); } }
-    @media (prefers-reduced-motion: reduce) { .match-ball { animation: none; } }
+    .tab-ball__dot {
+      position: absolute; width: 3.2px; height: 3.2px; border-radius: 50%;
+      background: #FFD60A;
+    }
+    /* Точки симметричны относительно центра сферы: равные поля слева/справа
+       и сверху/снизу, одинаковое расстояние до центра. */
+    .tab-ball__dot:nth-child(1) { left: 5.4px; top: 8.4px; }
+    .tab-ball__dot:nth-child(2) { left: 11.4px; top: 8.4px; }
+    .tab:not(.is-active) .tab-ball { filter: grayscale(1); opacity: .55; }
+    @keyframes tab-ball-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .tab-ball__spin { animation: none; } }
 
     /* ===== Нижняя навигация ===== */
     .tabbar {
@@ -1338,9 +1345,7 @@
       <span>Расписание</span>
     </a>
     <a class="tab" href="/match" data-tab="match" id="tab-match">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="8.5"/><path d="M7 17.5 17 6.5M8.5 6.5l7 11"/>
-      </svg>
+      <span class="tab-ball" aria-hidden="true"><span class="tab-ball__spin"><span class="tab-ball__dot"></span><span class="tab-ball__dot"></span></span></span>
       <span>Матч</span>
     </a>
   </nav>

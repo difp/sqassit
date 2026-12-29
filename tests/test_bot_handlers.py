@@ -127,10 +127,13 @@ def test_apply_menu_button_uses_current_web_app_url(monkeypatch):
     )
     asyncio.run(botmod.apply_menu_button(FakeBot()))
 
-    assert len(calls) == 1
+    assert len(calls) == 2
     button = calls[0]["menu_button"]
     assert button.web_app.url.startswith("https://example.test")
     assert f"v={botmod.WEB_APP_VERSION}" in button.web_app.url
+    # Персональный override у чата владельца сбрасывается на общую кнопку.
+    assert calls[1]["chat_id"] == settings.coach_telegram_id
+    assert calls[1]["menu_button"].type == "default"
 
 
 def test_apply_menu_button_does_not_break_startup(monkeypatch):

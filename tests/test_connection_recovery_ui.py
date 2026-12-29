@@ -118,6 +118,46 @@ def test_telegram_sdk_is_async_and_init_data_has_hash_fallback() -> None:
     assert "initTelegramWebApp();" in html
 
 
+def test_match_tab_uses_spinning_squash_ball() -> None:
+    html = BASE.read_text()
+
+    # На вкладке «Матч» — маленький сквош-мяч с двумя симметричными жёлтыми
+    # точками, который вращается; статичная SVG-иконка и большой мяч на
+    # странице матча не нужны.
+    assert ".tab-ball {" in html
+    assert "animation: tab-ball-spin 5.4s linear infinite;" in html
+    assert "@keyframes tab-ball-spin" in html
+    assert "prefers-reduced-motion" in html
+    tab_section = html.split('data-tab="match"', 1)[1].split("</a>", 1)[0]
+    assert 'class="tab-ball"' in tab_section
+    assert tab_section.count('class="tab-ball__dot"') == 2
+    assert "<circle" not in tab_section
+    match = (BASE.parent / "match.html").read_text()
+    assert "match-hero" not in match
+    assert "match-ball" not in match
+
+
+def test_coach_sections_moved_to_profile_without_crm_jargon() -> None:
+    html = INDEX.read_text()
+
+    coach_panel = html.split('id="coach-panel"', 1)[1].split("</section>", 1)[0]
+    assert "CRM" not in coach_panel
+    assert "coach-crm-details" not in html
+    assert "Игроки (CRM)" not in html
+    assert "Сообщения игроков" not in html
+    # Тренерские разделы открываются из профиля отдельными шторками.
+    assert 'id="profile-tools"' in html
+    assert "Игроки и заметки" in html
+    for sheet_id in (
+        "coach-players-sheet",
+        "coach-messages-sheet",
+        "coach-apps-sheet",
+        "coach-registry-sheet",
+    ):
+        assert f'id="{sheet_id}"' in html
+    assert "openCoachToolSheet" in html
+
+
 def test_background_refresh_does_not_supersede_initial_schedule() -> None:
     html = INDEX.read_text()
 

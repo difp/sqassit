@@ -27,6 +27,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    MenuButtonDefault,
     MenuButtonWebApp,
     Message,
     ReplyKeyboardMarkup,
@@ -129,6 +130,16 @@ async def apply_menu_button(bot: Bot) -> None:
                     text="Открыть",
                     web_app=WebAppInfo(url=_web_app_url()),
                 )
+            ),
+            timeout=10,
+        )
+        # У чата владельца мог сохраниться старый персональный override
+        # (кнопка «Тренировки» со старым доменом). Сбрасываем его, чтобы
+        # чат использовал актуальную общую кнопку меню.
+        await asyncio.wait_for(
+            bot.set_chat_menu_button(
+                chat_id=settings.coach_telegram_id,
+                menu_button=MenuButtonDefault(),
             ),
             timeout=10,
         )
