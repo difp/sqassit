@@ -2757,6 +2757,10 @@ async def api_edit_training(
         and int(payload.duration_min) != int(training["duration_min"])
     )
     changed_level = level is not None and level != (training["level"] or "")
+    changed_venue = (
+        payload.venue is not None
+        and payload.venue != (_row_value(training, "venue", "park") or "park")
+    )
     changed_reminder = (
         payload.reminder_enabled is not None
         and bool(payload.reminder_enabled) != bool(training["reminder_enabled"])
@@ -2766,7 +2770,7 @@ async def api_edit_training(
     )
     if not (
         changed_time or changed_type or changed_capacity
-        or changed_duration or changed_level or changed_reminder
+        or changed_duration or changed_level or changed_venue or changed_reminder
     ):
         return {"ok": True}
 
@@ -2777,6 +2781,7 @@ async def api_edit_training(
         capacity=payload.capacity,
         duration_min=payload.duration_min,
         level=level,
+        venue=payload.venue,
         reminder_enabled=payload.reminder_enabled,
         reminder_offset_min=payload.reminder_offset_min,
     ):

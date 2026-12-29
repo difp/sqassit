@@ -211,6 +211,86 @@ def test_coach_add_button_fits_panel_header_and_queue_badge_is_conditional() -> 
     assert ".day-label { font-size: 19px; }" in base
 
 
+def test_coach_edit_and_add_player_use_full_sheets_not_prompts() -> None:
+    html = INDEX.read_text()
+
+    # Модерация занятия: полноценные шторки вместо prompt().
+    assert 'id="edit-training-sheet"' in html
+    form = html.split('<form id="edit-training-form">', 1)[1].split("</form>", 1)[0]
+    for field in (
+        "training_type", "date", "time", "level", "capacity",
+        "duration_min", "venue", "reminder_enabled", "rem_hours", "rem_minutes",
+    ):
+        assert f'name="{field}"' in form, field
+    assert "function openEditTraining(" in html
+    assert "function handleCoachAction(" in html
+    assert "data-c-transfer=" in html
+    assert "function openCancelTraining(" in html
+    assert 'id="cancel-training-sheet"' in html
+    assert "prompt('Название тренировки'" not in html
+    assert "prompt('Telegram ID или @username игрока'" not in html
+    assert "prompt('Telegram ID или @username соавтора'" not in html
+    assert "prompt('Причина отмены" not in html
+
+    # Ручная запись игрока: поиск по базе и занятые позиции.
+    assert 'id="book-sheet"' in html
+    assert 'id="book-search"' in html
+    assert 'id="book-status"' in html
+    assert "function openBook(" in html
+    assert "function loadBookPlayers(" in html
+    assert "BOOK.taken" in html
+    assert "Игрок уже записан на это занятие" in html
+    assert "Мест нет — игрок встанет в очередь" in html
+    assert "`/api/coach/trainings/${id}/participants`, 'POST'" in html
+
+    # Соавторы и передача занятия — выбором тренера, а не вводом в prompt.
+    assert 'id="coauthors-sheet"' in html
+    assert "function openCoauthors(" in html
+    assert 'id="transfer-sheet"' in html
+    assert "function openTransfer(" in html
+    assert "function closeAllCoachSheets(" in html
+
+    # Напоминание при создании занятия тоже сохранилось.
+    create_form = html.split('<form id="coach-create-form">', 1)[1].split("</form>", 1)[0]
+    assert 'name="reminder_enabled"' in create_form
+    assert 'name="rem_hours"' in create_form
+    assert 'name="rem_minutes"' in create_form
+    assert "reminder_offset_min: hours * 60 + minutes" in html
+
+
+def test_coach_messages_block_is_interactive_and_complete() -> None:
+    html = INDEX.read_text()
+
+    # Список чатов показывает аватар, последнее сообщение, время и бейдж.
+    assert "chatPreview(c)" in html
+    assert "chatShortTime(c.last_at)" in html
+    assert 'class="chat-thread-row" data-coach-chat=' in html
+    assert "data.conversations || []" in html
+    assert "threads || data.conversations" not in html
+
+    # Чат тренера: заголовок, возврат к списку, история, черновик, опрос и retry.
+    assert 'id="coach-chat-back"' in html
+    assert 'id="coach-chat-peername"' in html
+    assert "function renderCoachChatPeer(" in html
+    assert "function loadCoachChat(" in html
+    assert "chatMessagesHtml(data.messages" in html
+    assert "client_id: item.client_id" in html
+    assert "COACH_CHAT_OUTBOX" in html
+    assert "startCoachChatPolling()" in html
+    assert "stopCoachChatPolling()" in html
+    assert "syncCoachLoadEarlier()" in html
+    assert "data-coach-chat-close" in html
+    assert "reloadCoachChat" not in html
+    assert html.count("created_at: item.created_at") >= 2
+
+    # Кнопки внутри шторок тренерских разделов работают через делегирование.
+    assert "document.addEventListener('click', async (ev) => {" in html
+    assert "document.getElementById('coach-registry-add')" in html
+    assert "data-approve" not in html
+    # Ссылка из уведомления тренеру открывает тренерский чат.
+    assert "if (APP.me && APP.me.is_coach) await openCoachChat(peer, '')" in html
+
+
 def test_coach_active_view_has_no_stale_loading_placeholder() -> None:
     html = INDEX.read_text()
 

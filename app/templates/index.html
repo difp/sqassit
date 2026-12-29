@@ -62,6 +62,17 @@
           <option value="park">Park Krasnodar</option>
           <option value="avaks">Авакс</option>
         </select></label>
+      <div class="card card--compact reminder-row">
+        <span class="reminder-row__text">Напоминание игрокам</span>
+        <label class="switch"><input name="reminder_enabled" type="checkbox" aria-label="Напоминание игрокам" checked><span></span></label>
+      </div>
+      <div class="field">
+        <span class="label">За сколько до старта</span>
+        <div class="hm" style="justify-content:flex-start;gap:14px">
+          <span><input class="input" name="rem_hours" type="number" min="0" max="48" value="4" style="width:74px;min-height:44px;text-align:center;display:inline-block"> ч</span>
+          <span><input class="input" name="rem_minutes" type="number" min="0" max="59" value="30" style="width:74px;min-height:44px;text-align:center;display:inline-block"> мин</span>
+        </div>
+      </div>
       <button class="btn btn--primary btn--block" type="submit">Создать тренировку</button>
     </form>
   </div>
@@ -387,13 +398,22 @@
 <!-- Bottom sheet: чат тренера с игроком -->
 <div class="sheet" id="coach-chat-sheet">
   <div class="sheet__backdrop" data-coach-chat-close></div>
-  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="coach-chat-title">
-    <div class="sheet__handle"></div>
+  <div class="sheet__panel sheet__panel--chat" role="dialog" aria-modal="true" aria-labelledby="coach-chat-title">
     <button class="sheet__close" type="button" data-coach-chat-close aria-label="Закрыть">×</button>
+    <div class="sheet__handle"></div>
+    <div class="chat-head">
+      <button class="chat-back" type="button" id="coach-chat-back" aria-label="К списку чатов">‹</button>
+      <span class="avatar avatar--sm" id="coach-chat-avatar">·</span>
+      <div class="chat-head__text">
+        <div class="chat-head__name" id="coach-chat-peername">Игрок</div>
+        <div class="chat-head__sub">игрок</div>
+      </div>
+    </div>
     <h2 class="sheet__title" id="coach-chat-title">Чат с игроком</h2>
-    <div class="chat-log" id="coach-chat-log" style="min-height:180px"></div>
+    <p class="hint form-note" id="coach-chat-note">Личный чат. Виден только вам и игроку.</p>
+    <div class="chat-log" id="coach-chat-log" role="log" aria-live="polite"></div>
     <textarea class="input" id="coach-chat-text" rows="2" maxlength="1000"
-              placeholder="Ответить игроку…"></textarea>
+              aria-label="Сообщение игроку" placeholder="Напишите игроку…"></textarea>
     <button class="btn btn--primary btn--block" id="coach-chat-send" type="button" style="margin-top:10px">Отправить</button>
   </div>
 </div>
@@ -413,11 +433,12 @@
 <!-- Bottom sheet: сообщения игроков -->
 <div class="sheet" id="coach-messages-sheet">
   <div class="sheet__backdrop" data-coach-messages-close></div>
-  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="coach-messages-title">
+  <div class="sheet__panel sheet__panel--chat" role="dialog" aria-modal="true" aria-labelledby="coach-messages-title">
     <div class="sheet__handle"></div>
     <button class="sheet__close" type="button" data-coach-messages-close aria-label="Закрыть">×</button>
     <h2 class="sheet__title" id="coach-messages-title">Сообщения</h2>
-    <div id="coach-chats-list"></div>
+    <p class="hint form-note">Выберите чат — переписка видна только вам и игроку.</p>
+    <div class="chat-threads" id="coach-chats-list"></div>
   </div>
 </div>
 
@@ -443,6 +464,128 @@
     <label class="field" style="margin-top:10px"><span class="label">Добавить тренера</span>
       <input class="input" id="coach-registry-input" placeholder="telegram_id или @username"></label>
     <button class="btn btn--primary btn--block" id="coach-registry-add" type="button">Добавить тренера</button>
+  </div>
+</div>
+
+<!-- Bottom sheet: изменение тренировки -->
+<div class="sheet" id="edit-training-sheet">
+  <div class="sheet__backdrop" data-edit-training-close></div>
+  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="edit-training-title">
+    <div class="sheet__handle"></div>
+    <button class="sheet__close" type="button" data-edit-training-close aria-label="Закрыть">×</button>
+    <h2 class="sheet__title" id="edit-training-title">Изменить тренировку</h2>
+    <form id="edit-training-form">
+      <p class="form-error" id="edit-training-error" role="alert" tabindex="-1" hidden></p>
+      <label class="field"><span class="label">Название</span>
+        <input class="input" name="training_type" type="text" maxlength="100" required></label>
+      <div class="row2">
+        <label class="field"><span class="label">Дата</span>
+          <input class="input" name="date" type="date" required></label>
+        <label class="field"><span class="label">Время</span>
+          <input class="input" name="time" type="time" required></label>
+      </div>
+      <label class="field"><span class="label">Уровень игры</span>
+        <select class="input" name="level" id="edit-level-select">
+          <option value="">Не указан</option>
+        </select></label>
+      <div class="row2">
+        <label class="field"><span class="label">Лимит мест</span>
+          <input class="input" name="capacity" type="number" min="1" max="100" required></label>
+        <label class="field"><span class="label">Длительность, мин</span>
+          <input class="input" name="duration_min" type="number" min="15" max="600"></label>
+      </div>
+      <label class="field"><span class="label">Площадка</span>
+        <select class="input" name="venue" id="edit-venue-select">
+          <option value="park">Park Krasnodar</option>
+          <option value="avaks">Авакс</option>
+        </select></label>
+      <div class="card card--compact reminder-row">
+        <span class="reminder-row__text">Напоминание игрокам</span>
+        <label class="switch"><input name="reminder_enabled" type="checkbox" aria-label="Напоминание игрокам"><span></span></label>
+      </div>
+      <div class="field">
+        <span class="label">За сколько до старта</span>
+        <div class="hm" style="justify-content:flex-start;gap:14px">
+          <span><input class="input" name="rem_hours" type="number" min="0" max="48" value="4" style="width:74px;min-height:44px;text-align:center;display:inline-block"> ч</span>
+          <span><input class="input" name="rem_minutes" type="number" min="0" max="59" value="30" style="width:74px;min-height:44px;text-align:center;display:inline-block"> мин</span>
+        </div>
+        <div class="chips" id="edit-rem-presets">
+          <button type="button" class="chip" data-edit-preset="60">1 ч</button>
+          <button type="button" class="chip" data-edit-preset="120">2 ч</button>
+          <button type="button" class="chip" data-edit-preset="270">4,5 ч</button>
+          <button type="button" class="chip" data-edit-preset="720">12 ч</button>
+          <button type="button" class="chip" data-edit-preset="1440">24 ч</button>
+        </div>
+      </div>
+      <p class="hint">Участники получат уведомление об изменении. Если увеличить лимит мест, очередь сразу займёт новые места.</p>
+      <button type="submit" class="btn btn--primary btn--block">Сохранить</button>
+      <button type="button" class="btn btn--block" data-edit-training-close style="margin-top:8px">Отмена</button>
+    </form>
+  </div>
+</div>
+
+<!-- Bottom sheet: запись игрока из базы -->
+<div class="sheet" id="book-sheet">
+  <div class="sheet__backdrop" data-bclose></div>
+  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="book-sheet-title">
+    <div class="sheet__handle"></div>
+    <button class="sheet__close" type="button" data-bclose aria-label="Закрыть">×</button>
+    <h2 class="sheet__title" id="book-sheet-title">Записать игрока</h2>
+    <p class="hint book-sheet__sub" id="book-sheet-sub"></p>
+    <div class="players-search">
+      <input class="input" id="book-search" type="search" autocomplete="off"
+             placeholder="Имя, @username, заметки" enterkeyhint="search"
+             aria-label="Найти игрока в базе">
+      <button type="button" class="players-search__clear" id="book-search-clear"
+              aria-label="Очистить поиск" hidden>×</button>
+    </div>
+    <p class="players-status" id="book-status" role="status"></p>
+    <div id="book-list" class="book-list"></div>
+  </div>
+</div>
+
+<!-- Bottom sheet: соавторы -->
+<div class="sheet" id="coauthors-sheet">
+  <div class="sheet__backdrop" data-coauthors-close></div>
+  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="coauthors-title">
+    <div class="sheet__handle"></div>
+    <button class="sheet__close" type="button" data-coauthors-close aria-label="Закрыть">×</button>
+    <h2 class="sheet__title" id="coauthors-title">Соавторы</h2>
+    <p class="hint" style="margin:-8px 0 14px">Соавтор может подтверждать и отклонять заявки, видеть участников и изменять занятие.</p>
+    <div id="coauthors-list"></div>
+    <div id="coauthors-add-wrap" hidden>
+      <label class="field"><span class="label">Добавить тренера</span>
+        <select class="input" id="coauthor-select"></select></label>
+      <button class="btn btn--primary btn--block" id="coauthor-add" type="button">Добавить соавтора</button>
+    </div>
+  </div>
+</div>
+
+<!-- Bottom sheet: передача занятия -->
+<div class="sheet" id="transfer-sheet">
+  <div class="sheet__backdrop" data-xclose></div>
+  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="transfer-sheet-title">
+    <div class="sheet__handle"></div>
+    <button class="sheet__close" type="button" data-xclose aria-label="Закрыть">×</button>
+    <h2 class="sheet__title" id="transfer-sheet-title">Передать занятие</h2>
+    <div class="hint" style="margin:-6px 0 12px">Выберите тренера, которому передать это занятие.</div>
+    <div id="transfer-list"></div>
+  </div>
+</div>
+
+<!-- Bottom sheet: отмена тренировки -->
+<div class="sheet" id="cancel-training-sheet">
+  <div class="sheet__backdrop" data-cancel-training-close></div>
+  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="cancel-training-title">
+    <div class="sheet__handle"></div>
+    <button class="sheet__close" type="button" data-cancel-training-close aria-label="Закрыть">×</button>
+    <h2 class="sheet__title" id="cancel-training-title">Отменить тренировку</h2>
+    <p class="hint" id="cancel-training-sub">Занятие уйдёт в корзину, участники получат уведомление.</p>
+    <label class="field"><span class="label">Причина (необязательно)</span>
+      <input class="input" id="cancel-training-reason" type="text" maxlength="300"
+             placeholder="Например: заболел тренер"></label>
+    <button class="btn btn--danger btn--block" id="cancel-training-confirm" type="button">Отменить тренировку</button>
+    <button class="btn btn--block" type="button" data-cancel-training-close style="margin-top:8px">Оставить как есть</button>
   </div>
 </div>
 
@@ -720,6 +863,7 @@ function coachTrainingCard(t, own = true) {
     <div class="coach-actions-row">
       <button type="button" class="btn btn--sm" data-c-edit="${t.id}">Изменить</button>
       <button type="button" class="btn btn--sm" data-c-coauthors="${t.id}">Соавторы</button>
+      ${t.is_owner ? `<button type="button" class="btn btn--sm" data-c-transfer="${t.id}">Передать</button>` : ''}
       <button type="button" class="btn btn--sm btn--danger" data-c-cancel="${t.id}">Отменить</button>
     </div>` : '';
   const badges = [
@@ -735,12 +879,39 @@ function coachTrainingCard(t, own = true) {
     <div class="t-meta"><span>${esc(fmtDay(t.date))}</span>${t.level ? levelPill(t.level) : ''}${t.venue === 'avaks' ? '<span>Авакс</span>' : ''}${t.court_number ? `<span>Корт №${t.court_number}</span>` : ''}</div>
     ${badges ? `<div class="t-badges">${badges}</div>` : ''}
     ${extraBlock(t)}
+    ${own && t.can_manage ? tournamentRow(t.id) : ''}
     ${ownBtns}
     <details class="disclosure" open>
       <summary>Участники${pending ? ` · заявок ${pending}` : ''}</summary>
       <div>${list}</div>
-      <button type="button" class="btn btn--sm btn--block" data-c-add="${t.id}">Записать игрока</button>
+      ${own && Number(t.start_at) > Math.floor(Date.now() / 1000) ? `<button type="button" class="btn btn--sm btn--block book-add" data-c-add="${t.id}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14"/>
+        </svg>
+        Записать игрока
+      </button>` : ''}
     </details>
+  </div>`;
+}
+
+function coachHistoryCard(t) {
+  const canRestore = t.booked_count != null;
+  return `<div class="card" data-training-card="${t.id}">
+    <div class="t-top">
+      <div class="t-time" style="opacity:.7">${esc(t.time)}</div>
+      <div class="t-occ">${t.duration_min} мин</div>
+    </div>
+    <div class="t-title">${esc(t.type)}</div>
+    <div class="t-meta"><span>${esc(fmtDay(t.date))}</span>${t.level ? levelPill(t.level) : ''}</div>
+    <div class="inline-row bar-legend" style="margin-top:12px">
+      <span>Посещаемость: <b style="color:var(--text)">${canRestore ? t.booked_count : 0}</b> из ${t.capacity}</span>
+      <span class="badge badge--muted">Завершена</span>
+    </div>
+    <div class="t-actions">
+      <button type="button" class="btn" data-cal="${t.id}">В календарь</button>
+      <button type="button" class="btn btn--danger" data-c-cancel="${t.id}">В корзину</button>
+    </div>
   </div>`;
 }
 
@@ -781,7 +952,9 @@ function renderCoachTrainings(trainings) {
   }
   empty.hidden = true;
   schedule.innerHTML = trainings.map(t =>
-    COACH_VIEW === 'deleted' ? deletedCoachCard(t) : coachTrainingCard(t, COACH_VIEW === 'active')
+    COACH_VIEW === 'deleted' ? deletedCoachCard(t)
+      : COACH_VIEW === 'history' ? coachHistoryCard(t)
+        : coachTrainingCard(t, COACH_VIEW === 'active')
   ).join('');
 }
 
@@ -1061,49 +1234,9 @@ document.getElementById('schedule').addEventListener('click', async (ev) => {
     return;
   }
   const coachAction = ev.target.closest(
-    '[data-c-approve],[data-c-reject],[data-c-remove],[data-c-restore],[data-c-restore-training],[data-c-purge],[data-c-edit],[data-c-coauthors],[data-c-cancel],[data-c-add]'
+    '[data-c-approve],[data-c-reject],[data-c-remove],[data-c-restore],[data-c-restore-training],[data-c-purge],[data-c-edit],[data-c-coauthors],[data-c-transfer],[data-c-cancel],[data-c-add]'
   );
-  if (coachAction) {
-    const pair = (coachAction.getAttribute('data-c-approve') || coachAction.getAttribute('data-c-reject')
-      || coachAction.getAttribute('data-c-remove') || coachAction.getAttribute('data-c-restore') || '').split(':');
-    try {
-      if (coachAction.hasAttribute('data-c-approve')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/approve`, 'POST');
-      else if (coachAction.hasAttribute('data-c-reject')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/reject`, 'POST');
-      else if (coachAction.hasAttribute('data-c-remove')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/cancel`, 'POST');
-      else if (coachAction.hasAttribute('data-c-restore')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/restore`, 'POST');
-      else if (coachAction.hasAttribute('data-c-restore-training')) await api(`/api/coach/trainings/${coachAction.getAttribute('data-c-restore-training')}/restore`, 'POST');
-      else if (coachAction.hasAttribute('data-c-purge')) await api(`/api/coach/trainings/${coachAction.getAttribute('data-c-purge')}/purge`, 'DELETE');
-      else if (coachAction.hasAttribute('data-c-edit')) {
-        const id = coachAction.getAttribute('data-c-edit');
-        const t = ITEMS[id];
-        const title = prompt('Название тренировки', t ? t.type : '');
-        if (!title) return;
-        await api(`/api/coach/trainings/${id}`, 'PATCH', {
-          date: t.date, time: t.time, training_type: title,
-          capacity: t.capacity, duration_min: t.duration_min, level: t.level || '',
-        });
-      } else if (coachAction.hasAttribute('data-c-coauthors')) {
-        const id = coachAction.getAttribute('data-c-coauthors');
-        const username = prompt('Telegram ID или @username соавтора');
-        if (!username) return;
-        const body = /^\d+$/.test(username) ? { telegram_id: Number(username) } : { username };
-        await api(`/api/coach/trainings/${id}/coauthors`, 'POST', body);
-      } else if (coachAction.hasAttribute('data-c-cancel')) {
-        const id = coachAction.getAttribute('data-c-cancel');
-        const reason = prompt('Причина отмены (необязательно)', '') || '';
-        await api(`/api/coach/trainings/${id}/cancel`, 'POST', { reason });
-      } else if (coachAction.hasAttribute('data-c-add')) {
-        const id = coachAction.getAttribute('data-c-add');
-        const raw = prompt('Telegram ID или @username игрока');
-        if (!raw) return;
-        const body = /^\d+$/.test(raw) ? { user_id: Number(raw) } : { username: raw };
-        await api(`/api/coach/trainings/${id}/participants`, 'POST', body);
-      }
-      toast('Готово');
-      await loadSchedule({ background: false });
-    } catch (e) { toast(e.message); }
-    return;
-  }
+  if (coachAction) { await handleCoachAction(coachAction); return; }
   const partId = ev.target.closest('[data-participants]')?.getAttribute('data-participants');
   if (partId) { openParticipants(parseInt(partId, 10)); return; }
   const tournamentId = ev.target.closest('[data-tournament]')?.getAttribute('data-tournament');
@@ -1317,6 +1450,504 @@ async function refreshAfterAction() {
   else await loadSchedule({ background: false });
 }
 
+// ===== Модерация занятия тренером =====
+async function reloadCoachCurrentView() {
+  if (COACH_VIEW === 'active') await loadSchedule({ background: false });
+  else await loadCoachView(COACH_VIEW);
+}
+
+async function handleCoachAction(el) {
+  if (el.hasAttribute('data-c-edit')) {
+    await openEditTraining(el.getAttribute('data-c-edit'), el);
+    return;
+  }
+  if (el.hasAttribute('data-c-coauthors')) {
+    openCoauthors(el.getAttribute('data-c-coauthors'));
+    return;
+  }
+  if (el.hasAttribute('data-c-transfer')) {
+    openTransfer(el.getAttribute('data-c-transfer'));
+    return;
+  }
+  if (el.hasAttribute('data-c-cancel')) {
+    openCancelTraining(el.getAttribute('data-c-cancel'));
+    return;
+  }
+  if (el.hasAttribute('data-c-add')) {
+    openBook(el.getAttribute('data-c-add'));
+    return;
+  }
+  const pair = (el.getAttribute('data-c-approve') || el.getAttribute('data-c-reject')
+    || el.getAttribute('data-c-remove') || el.getAttribute('data-c-restore') || '').split(':');
+  try {
+    if (el.hasAttribute('data-c-approve')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/approve`, 'POST');
+    else if (el.hasAttribute('data-c-reject')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/reject`, 'POST');
+    else if (el.hasAttribute('data-c-remove')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/cancel`, 'POST');
+    else if (el.hasAttribute('data-c-restore')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/restore`, 'POST');
+    else if (el.hasAttribute('data-c-restore-training')) await api(`/api/coach/trainings/${el.getAttribute('data-c-restore-training')}/restore`, 'POST');
+    else if (el.hasAttribute('data-c-purge')) {
+      if (!confirm('Удалить навсегда? Восстановить будет нельзя.')) return;
+      await api(`/api/coach/trainings/${el.getAttribute('data-c-purge')}/purge`, 'DELETE');
+    }
+    hapticNotify('success');
+    toast('Готово');
+    await reloadCoachCurrentView();
+  } catch (e) {
+    hapticNotify('error');
+    toast(e.message);
+  }
+}
+
+let LEVELS_LOADED = false;
+let LEVELS = [];
+function fillLevelSelect(sel, value) {
+  if (!sel) return;
+  sel.innerHTML = '<option value="">Не указан</option>' +
+    LEVELS.map(l => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+  if (value) {
+    if (!LEVELS.includes(value)) {
+      sel.insertAdjacentHTML('beforeend',
+        `<option value="${esc(value)}">${esc(value)}</option>`);
+    }
+    sel.value = value;
+  }
+}
+async function loadLevels() {
+  try {
+    const data = await api('/api/levels');
+    LEVELS = data.levels || [];
+    fillLevelSelect(document.getElementById('coach-create-level'),
+      document.getElementById('coach-create-level')?.value || '');
+    fillLevelSelect(document.getElementById('edit-level-select'),
+      document.getElementById('edit-level-select')?.value || '');
+    LEVELS_LOADED = true;
+  } catch (e) { /* уровни не критичны для формы */ }
+}
+function ensureLevels() {
+  if (!LEVELS_LOADED) return loadLevels();
+  return Promise.resolve();
+}
+
+// --- Изменение тренировки ---
+const editTrainingSheet = document.getElementById('edit-training-sheet');
+const editTrainingForm = document.getElementById('edit-training-form');
+const editTrainingError = document.getElementById('edit-training-error');
+let EDIT_TRAINING_ID = null;
+
+function closeEditTraining() {
+  editTrainingSheet?.classList.remove('is-open');
+}
+
+async function openEditTraining(id, trigger) {
+  const training = ITEMS[id] || ITEMS_REF_COACH.find(t => String(t.id) === String(id));
+  if (!training) return;
+  EDIT_TRAINING_ID = id;
+  await ensureLevels();
+  editTrainingError.hidden = true;
+  editTrainingError.textContent = '';
+  const f = editTrainingForm.elements;
+  f.training_type.value = training.type;
+  f.date.value = training.date;
+  f.time.value = training.time;
+  fillLevelSelect(f.level, training.level || '');
+  f.capacity.value = training.capacity;
+  f.duration_min.value = training.duration_min;
+  if (f.venue) f.venue.value = training.venue || 'park';
+  f.reminder_enabled.checked = Boolean(training.reminder_enabled);
+  const reminderTotal = Math.max(
+    0, Math.min(2880, Number(training.reminder_offset_min) || 0)
+  );
+  f.rem_hours.value = Math.floor(reminderTotal / 60);
+  f.rem_minutes.value = reminderTotal % 60;
+  closeAllCoachSheets();
+  editTrainingSheet.classList.add('is-open');
+  haptic('light');
+  setTimeout(() => { if (document.activeElement !== f.training_type) f.training_type.focus(); }, 120);
+}
+editTrainingSheet?.querySelectorAll('[data-edit-training-close]').forEach(el =>
+  el.addEventListener('click', closeEditTraining));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && editTrainingSheet?.classList.contains('is-open')) closeEditTraining();
+});
+document.getElementById('edit-rem-presets')?.addEventListener('click', ev => {
+  const preset = ev.target.closest('[data-edit-preset]');
+  if (!preset) return;
+  const min = parseInt(preset.getAttribute('data-edit-preset'), 10);
+  editTrainingForm.elements.rem_hours.value = Math.floor(min / 60);
+  editTrainingForm.elements.rem_minutes.value = min % 60;
+});
+editTrainingForm?.addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!EDIT_TRAINING_ID) return;
+  const button = editTrainingForm.querySelector('[type="submit"]');
+  const f = editTrainingForm.elements;
+  const training_type = f.training_type.value.trim();
+  if (!training_type) { toast('Укажите название тренировки'); return; }
+  const capacity = parseInt(f.capacity.value, 10);
+  if (!Number.isFinite(capacity) || capacity < 1) { toast('Укажите лимит мест'); return; }
+  const duration = parseInt(f.duration_min.value, 10);
+  if (!Number.isFinite(duration) || duration < 15 || duration > 600) {
+    toast('Длительность: от 15 до 600 минут'); return;
+  }
+  const training = ITEMS[EDIT_TRAINING_ID] || ITEMS_REF_COACH.find(t => String(t.id) === String(EDIT_TRAINING_ID));
+  if (training && capacity < (Number(training.booked_count) || 0)) {
+    toast(`Нельзя меньше числа записанных: ${training.booked_count}`);
+    return;
+  }
+  const hours = parseInt(f.rem_hours.value, 10) || 0;
+  const minutes = parseInt(f.rem_minutes.value, 10) || 0;
+  if (hours < 0 || hours > 48 || minutes < 0 || minutes > 59 ||
+      hours * 60 + minutes > 2880) {
+    toast('Напоминание: от 0 минут до 48 часов');
+    return;
+  }
+  button.disabled = true;
+  editTrainingError.hidden = true;
+  editTrainingError.textContent = '';
+  try {
+    await api(`/api/coach/trainings/${EDIT_TRAINING_ID}`, 'PATCH', {
+      training_type, date: f.date.value, time: f.time.value,
+      capacity, duration_min: duration,
+      level: f.level.value,
+      venue: f.venue ? f.venue.value : 'park',
+      reminder_enabled: f.reminder_enabled.checked,
+      reminder_offset_min: hours * 60 + minutes,
+    });
+    closeEditTraining();
+    hapticNotify('success');
+    toast('Тренировка изменена');
+    await reloadCoachCurrentView();
+  } catch (err) {
+    hapticNotify('error');
+    editTrainingError.textContent = (err.message || 'Не удалось сохранить.') + ' Проверьте данные и попробуйте ещё раз.';
+    editTrainingError.hidden = false;
+    editTrainingError.focus();
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// --- Ручная запись игрока из базы ---
+const bookSheet = document.getElementById('book-sheet');
+const bookSearch = document.getElementById('book-search');
+const bookClear = document.getElementById('book-search-clear');
+const bookList = document.getElementById('book-list');
+const bookStatus = document.getElementById('book-status');
+const bookSub = document.getElementById('book-sheet-sub');
+const BOOK = {
+  tid: null, seq: 0, timer: 0, query: '', taken: new Map(), players: null, matched: null, total: null,
+};
+function closeBookSheet() {
+  bookSheet?.classList.remove('is-open');
+  clearTimeout(BOOK.timer);
+  BOOK.tid = null;
+}
+function bookSubtitle(t) {
+  const when = `${fmtDate(t.date)} · ${t.time}`;
+  const free = Math.max(0, t.capacity - t.booked_count);
+  const left = free ? `Записано ${t.booked_count} из ${t.capacity}` : 'Мест нет — игрок встанет в очередь';
+  bookSub.classList.toggle('is-full', !free);
+  bookSub.innerHTML =
+    `<span class="book-sheet__when">${esc(when)}</span>` +
+    `<span class="book-sheet__left">${esc(left)}</span>`;
+}
+function openBook(id) {
+  const t = ITEMS[id] || ITEMS_REF_COACH.find(x => String(x.id) === String(id));
+  if (!t) return;
+  BOOK.tid = id;
+  BOOK.query = '';
+  BOOK.players = null;
+  BOOK.matched = null;
+  BOOK.total = null;
+  BOOK.taken = new Map();
+  clearTimeout(BOOK.timer);
+  bookSearch.value = '';
+  bookClear.hidden = true;
+  bookStatus.textContent = '';
+  bookSubtitle(t);
+  bookList.innerHTML = '<div class="hint" style="padding:10px 0">Загрузка…</div>';
+  closeAllCoachSheets();
+  bookSheet.classList.add('is-open');
+  haptic('light');
+  loadBookTaken(id);
+  loadBookPlayers();
+  try {
+    if (window.matchMedia('(pointer: fine)').matches) {
+      bookSearch.focus({ preventScroll: true });
+    }
+  } catch (e) { /* старый WebView */ }
+}
+async function loadBookTaken(id) {
+  try {
+    const data = await api(`/api/coach/trainings/${id}/participants`);
+    if (BOOK.tid !== id) return;
+    BOOK.taken = new Map(
+      data.participants
+        .filter(p => ['pending', 'booked', 'waitlist'].includes(p.status))
+        .map(p => [p.telegram_id, p.status])
+    );
+    renderBookPlayers();
+  } catch (e) { /* без этого списка запись всё равно доступна */ }
+}
+async function loadBookPlayers() {
+  const id = BOOK.tid;
+  if (id === null) return;
+  const seq = ++BOOK.seq;
+  try {
+    const url = BOOK.query
+      ? `/api/coach/players?q=${encodeURIComponent(BOOK.query)}`
+      : '/api/coach/players';
+    const data = await api(url);
+    if (seq !== BOOK.seq || BOOK.tid !== id) return;
+    BOOK.players = data.players;
+    BOOK.matched = data.matched;
+    BOOK.total = data.total;
+    renderBookPlayers();
+  } catch (e) {
+    if (seq === BOOK.seq) {
+      bookList.innerHTML = `<div class="hint" style="padding:10px 0">${esc(e.message)}</div>`;
+    }
+  }
+}
+function bookStatusLabel(status) {
+  if (status === 'waitlist') return 'Очередь';
+  if (status === 'pending') return 'Заявка';
+  return 'Записан';
+}
+function bookRow(p) {
+  const busy = BOOK.taken.get(p.telegram_id);
+  const meta = [];
+  if (p.notes) meta.push(esc(p.notes));
+  if (!meta.length && p.about) meta.push(esc(p.about));
+  const sub = meta.join(' · ');
+  const action = busy
+    ? `<span class="badge ${busy === 'booked' ? 'badge--success' : 'badge--warn'}">${bookStatusLabel(busy)}</span>`
+    : '<span class="book-row__action">Записать</span>';
+  return `<div>
+  <button type="button" class="book-row" data-book-user="${p.telegram_id}"${busy ? ' aria-disabled="true"' : ''}>
+    ${avatarHtml(p.first_name, p.avatar_url, false, p.avatar_emoji)}
+    <span class="book-row__text">
+      <span class="book-row__name">${esc(p.first_name || 'Игрок')}</span>
+      ${sub ? `<span class="book-row__meta">${sub}</span>` : ''}
+    </span>
+    ${action}
+  </button>
+  ${p.username ? `<div class="hint" style="padding:0 12px 8px">${usernameLink(p.username)}</div>` : ''}
+  </div>`;
+}
+function renderBookPlayers() {
+  if (BOOK.players === null) return;
+  if (!BOOK.players.length) {
+    bookList.innerHTML = BOOK.query
+      ? `<div class="empty empty--inline"><div>Никого не найдено по запросу «${esc(BOOK.query.slice(0, 60))}».</div>` +
+        '<div class="hint">Игрок должен хотя бы раз зайти в бот.</div></div>'
+      : '<div class="empty empty--inline"><div>В базе пока нет игроков.</div></div>';
+  } else {
+    bookList.innerHTML = BOOK.players.map(bookRow).join('');
+  }
+  bookClear.hidden = !BOOK.query;
+  bookStatus.textContent = BOOK.query
+    ? `Найдено: ${BOOK.matched ?? '…'} из ${BOOK.total ?? '…'}`
+    : '';
+}
+function bookQuery(value, { immediate = false } = {}) {
+  BOOK.query = (value || '').trim();
+  clearTimeout(BOOK.timer);
+  if (immediate) { loadBookPlayers(); return; }
+  BOOK.timer = setTimeout(loadBookPlayers, 250);
+}
+async function addBookPlayer(uid, btn) {
+  const id = BOOK.tid;
+  if (id === null) return;
+  btn.disabled = true;
+  try {
+    const res = await api(`/api/coach/trainings/${id}/participants`, 'POST', { user_id: uid });
+    hapticNotify('success');
+    toast(res.already ? 'Игрок уже записан'
+      : res.status === 'booked' ? 'Игрок записан' : 'Мест нет — игрок в очереди');
+    closeBookSheet();
+    await reloadCoachCurrentView();
+  } catch (e) {
+    hapticNotify('error');
+    toast(e.message);
+    btn.disabled = false;
+  }
+}
+bookSheet?.querySelectorAll('[data-bclose]').forEach(el => el.addEventListener('click', closeBookSheet));
+bookSearch?.addEventListener('input', () => {
+  bookClear.hidden = !bookSearch.value;
+  bookQuery(bookSearch.value);
+});
+bookSearch?.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') { ev.preventDefault(); bookQuery(bookSearch.value, { immediate: true }); return; }
+  if (ev.key !== 'Escape') return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (bookSearch.value) {
+    bookSearch.value = '';
+    bookClear.hidden = true;
+    bookQuery('', { immediate: true });
+    return;
+  }
+  closeBookSheet();
+});
+bookClear?.addEventListener('click', () => {
+  bookSearch.value = '';
+  bookClear.hidden = true;
+  bookQuery('', { immediate: true });
+  bookSearch.focus();
+});
+bookList?.addEventListener('click', ev => {
+  const btn = ev.target.closest('[data-book-user]');
+  if (!btn) return;
+  if (btn.getAttribute('aria-disabled') === 'true') {
+    hapticNotify('error');
+    toast('Игрок уже записан на это занятие');
+    return;
+  }
+  addBookPlayer(parseInt(btn.getAttribute('data-book-user'), 10), btn);
+});
+
+// --- Соавторы ---
+const coauthorsSheet = document.getElementById('coauthors-sheet');
+const coauthorsList = document.getElementById('coauthors-list');
+const coauthorSelect = document.getElementById('coauthor-select');
+const coauthorsAddWrap = document.getElementById('coauthors-add-wrap');
+let COAUTH_TID = null;
+async function openCoauthors(tid) {
+  COAUTH_TID = tid;
+  coauthorsList.innerHTML = loaderHtml('Загружаем соавторов…');
+  coauthorsAddWrap.hidden = true;
+  closeAllCoachSheets();
+  coauthorsSheet.classList.add('is-open');
+  try {
+    const [data, coaches] = await Promise.all([
+      api(`/api/coach/trainings/${tid}/coauthors`),
+      api('/api/coach/coaches'),
+    ]);
+    const list = data.coauthors || [];
+    coauthorsList.innerHTML = list.length
+      ? list.map(c => `
+        <div class="p-row">
+          ${avatarHtml(c.first_name, c.avatar_url, true)}
+          <div class="p-row__name">${esc(c.first_name)}</div>
+          ${data.can_manage ? `<button class="btn btn--danger btn--sm" data-coauthor-remove="${c.telegram_id}">Убрать</button>` : ''}
+        </div>`).join('')
+      : '<div class="hint" style="padding:8px 0">Соавторов пока нет.</div>';
+    if (data.can_manage) {
+      const current = new Set(list.map(c => c.telegram_id));
+      const me = APP.me ? APP.me.telegram_id : null;
+      const options = (coaches.coaches || []).filter(c => c.telegram_id !== me && !current.has(c.telegram_id));
+      coauthorSelect.innerHTML = options.length
+        ? options.map(c => `<option value="${c.telegram_id}">${esc(c.first_name)}${c.is_owner ? ' (администратор)' : ''}</option>`).join('')
+        : '<option value="">Нет доступных тренеров</option>';
+      coauthorsAddWrap.hidden = !options.length;
+    }
+  } catch (e) {
+    coauthorsList.innerHTML = `<div class="hint" style="padding:8px 0">${esc(e.message)}</div>`;
+  }
+}
+coauthorsSheet?.querySelectorAll('[data-coauthors-close]').forEach(el =>
+  el.addEventListener('click', () => coauthorsSheet.classList.remove('is-open')));
+document.getElementById('coauthor-add')?.addEventListener('click', async () => {
+  if (!COAUTH_TID || !coauthorSelect.value) return;
+  try {
+    await api(`/api/coach/trainings/${COAUTH_TID}/coauthors`, 'POST',
+      { telegram_id: parseInt(coauthorSelect.value, 10) });
+    hapticNotify('success');
+    toast('Соавтор добавлен');
+    openCoauthors(COAUTH_TID);
+  } catch (e) { hapticNotify('error'); toast(e.message); }
+});
+coauthorsList?.addEventListener('click', async ev => {
+  const uid = ev.target.closest('[data-coauthor-remove]')?.getAttribute('data-coauthor-remove');
+  if (!uid || !COAUTH_TID) return;
+  try {
+    await api(`/api/coach/trainings/${COAUTH_TID}/coauthors/${uid}`, 'DELETE');
+    toast('Соавтор убран');
+    openCoauthors(COAUTH_TID);
+  } catch (e) { toast(e.message); }
+});
+
+// --- Передача занятия ---
+const transferSheet = document.getElementById('transfer-sheet');
+let XFER_TID = null;
+async function openTransfer(id) {
+  XFER_TID = id;
+  const box = document.getElementById('transfer-list');
+  box.innerHTML = '<div class="hint" style="padding:8px 0">Загрузка…</div>';
+  closeAllCoachSheets();
+  transferSheet.classList.add('is-open');
+  try {
+    const data = await api('/api/coach/coaches');
+    const me = APP.me ? APP.me.telegram_id : null;
+    const list = data.coaches.filter(c => c.telegram_id !== me);
+    box.innerHTML = list.length ? list.map(c => `
+      <div class="p-row" data-xrow="${c.telegram_id}">
+        ${avatarHtml(c.first_name, c.avatar_url, true)}
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:600;font-size:14px">${esc(c.first_name)}${c.is_owner ? ' <span class="badge badge--muted">администратор</span>' : ''}</div>
+          <div class="hint">${c.username ? usernameLink(c.username) : 'без username'}</div>
+        </div>
+        <button class="btn btn--primary btn--sm" data-xto="${c.telegram_id}">Передать</button>
+      </div>`).join('') : '<div class="hint">Других тренеров нет.</div>';
+  } catch (e) { box.innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
+}
+transferSheet?.querySelectorAll('[data-xclose]').forEach(el =>
+  el.addEventListener('click', () => transferSheet.classList.remove('is-open')));
+document.getElementById('transfer-list')?.addEventListener('click', async ev => {
+  const to = ev.target.closest('[data-xto]')?.getAttribute('data-xto');
+  if (!to || !XFER_TID) return;
+  try {
+    await api(`/api/coach/trainings/${XFER_TID}/transfer`, 'POST', { telegram_id: parseInt(to, 10) });
+    hapticNotify('success');
+    toast('Занятие передано');
+    transferSheet.classList.remove('is-open');
+    await reloadCoachCurrentView();
+  } catch (e) { hapticNotify('error'); toast(e.message); }
+});
+
+// --- Отмена тренировки ---
+const cancelTrainingSheet = document.getElementById('cancel-training-sheet');
+let CANCEL_TID = null;
+function openCancelTraining(id) {
+  const t = ITEMS[id] || ITEMS_REF_COACH.find(x => String(x.id) === String(id));
+  CANCEL_TID = id;
+  document.getElementById('cancel-training-reason').value = '';
+  const sub = document.getElementById('cancel-training-sub');
+  sub.textContent = t
+    ? `${t.type} · ${fmtDate(t.date)} в ${t.time}. Занятие уйдёт в корзину, участники получат уведомление.`
+    : 'Занятие уйдёт в корзину, участники получат уведомление.';
+  closeAllCoachSheets();
+  cancelTrainingSheet.classList.add('is-open');
+  haptic('light');
+}
+function closeCancelTraining() {
+  cancelTrainingSheet?.classList.remove('is-open');
+  CANCEL_TID = null;
+}
+cancelTrainingSheet?.querySelectorAll('[data-cancel-training-close]').forEach(el =>
+  el.addEventListener('click', closeCancelTraining));
+document.getElementById('cancel-training-confirm')?.addEventListener('click', async () => {
+  if (!CANCEL_TID) return;
+  const btn = document.getElementById('cancel-training-confirm');
+  btn.disabled = true;
+  try {
+    const reason = document.getElementById('cancel-training-reason').value.trim();
+    await api(`/api/coach/trainings/${CANCEL_TID}/cancel`, 'POST', { reason });
+    hapticNotify('success');
+    toast('Тренировка отменена');
+    closeCancelTraining();
+    await reloadCoachCurrentView();
+  } catch (e) { hapticNotify('error'); toast(e.message); }
+  finally { btn.disabled = false; }
+});
+
+function closeAllCoachSheets() {
+  ['edit-training-sheet', 'book-sheet', 'coauthors-sheet', 'transfer-sheet',
+    'cancel-training-sheet'].forEach(id => document.getElementById(id)?.classList.remove('is-open'));
+}
+
 // ===== Тренерская панель в «Расписании» =====
 const coachList = document.getElementById('coach-list');
 const coachPanelEl = document.getElementById('coach-panel');
@@ -1336,7 +1967,7 @@ async function loadCoachView(view) {
       renderCoachTrainings(data.trainings);
     } else {
       coachList.innerHTML = data.trainings.length
-        ? data.trainings.map(t => view === 'deleted' ? deletedCoachCard(t) : coachTrainingCard(t, false)).join('')
+        ? data.trainings.map(t => view === 'deleted' ? deletedCoachCard(t) : coachHistoryCard(t)).join('')
         : '<div class="empty empty--inline"><div>Пусто</div></div>';
       hideAppLoader();
     }
@@ -1351,6 +1982,7 @@ async function loadCoachMeta() {
     if (panel) panel.hidden = false;
   }
   syncProfileTools();
+  if (APP.me.is_coach) ensureLevels();
   try {
     const log = await api('/api/coach/moderation-log?limit=50');
     const wrap = document.getElementById('coach-moderation-log-wrap');
@@ -1398,48 +2030,272 @@ async function loadCoachChats() {
   if (!box) return;
   try {
     const data = await api('/api/coach/messages');
-    const list = data.threads || data.conversations || data.messages || [];
+    const list = data.conversations || [];
     box.innerHTML = list.length ? list.map(c => `
-      <button type="button" class="list-action" data-coach-chat="${c.user_id || c.telegram_id}">
-        <span>${esc(c.first_name || 'Игрок')}${c.unread ? ` · новых ${c.unread}` : ''}</span>
-        <span>${esc((c.last_message || c.text || '').slice(0, 40))}</span>
-      </button>`).join('') : '<div class="hint">Сообщений пока нет</div>';
+      <button type="button" class="chat-thread-row" data-coach-chat="${c.telegram_id}"
+              data-coach-chat-name="${esc(c.first_name || 'Игрок')}">
+        ${avatarHtml(c.first_name, c.avatar_url, true, c.avatar_emoji)}
+        <span class="chat-thread-row__body">
+          <span class="chat-thread-row__name">${esc(c.first_name || 'Игрок')}</span>
+          <span class="chat-thread-row__last">${esc(chatPreview(c))}</span>
+        </span>
+        <span class="chat-thread-row__meta">
+          <span class="chat-thread-row__time">${c.last_at ? chatShortTime(c.last_at) : ''}</span>
+          ${c.unread ? `<span class="chat-unread">${c.unread > 99 ? '99+' : c.unread}</span>` : ''}
+        </span>
+      </button>`).join('')
+      : '<div class="empty empty--inline"><div>Личных чатов пока нет. Напишите игроку из карточки или из «Игроки и заметки».</div></div>';
   } catch (e) { box.innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
 }
 
 const coachChatSheet = document.getElementById('coach-chat-sheet');
+const coachChatLog = document.getElementById('coach-chat-log');
+const COACH_CHAT_PAGE_SIZE = 30;
 let COACH_CHAT_USER = null;
-async function openCoachChat(userId) {
+let COACH_CHAT_NAME = 'Игрок';
+let COACH_CHAT_BEFORE = null;
+let COACH_CHAT_LAST_ID = 0;
+let COACH_CHAT_HAS_MORE = false;
+let COACH_CHAT_POLL = null;
+let COACH_CHAT_POLL_GEN = 0;
+const COACH_CHAT_OUTBOX = new Map();
+
+function coachChatDraftKey() { return 'sqassit:coach-draft:' + (COACH_CHAT_USER || ''); }
+function saveCoachDraft() {
+  try {
+    const el = document.getElementById('coach-chat-text');
+    if (el.value.trim()) localStorage.setItem(coachChatDraftKey(), el.value);
+    else localStorage.removeItem(coachChatDraftKey());
+  } catch (e) { /* приватный режим */ }
+}
+function restoreCoachDraft() {
+  try {
+    document.getElementById('coach-chat-text').value =
+      localStorage.getItem(coachChatDraftKey()) || '';
+  } catch (e) { /* приватный режим */ }
+}
+function renderCoachChatPeer(peer) {
+  if (!peer) return;
+  COACH_CHAT_NAME = peer.first_name || COACH_CHAT_NAME;
+  document.getElementById('coach-chat-peername').textContent = COACH_CHAT_NAME;
+  document.getElementById('coach-chat-title').textContent = 'Чат: ' + COACH_CHAT_NAME;
+  const holder = document.getElementById('coach-chat-avatar');
+  if (holder) {
+    holder.outerHTML = avatarHtml(
+      peer.first_name, peer.avatar_url, true, peer.avatar_emoji, 'coach-chat-avatar'
+    );
+  }
+}
+function syncCoachLoadEarlier() {
+  let btn = coachChatLog.querySelector('.chat-load-earlier');
+  if (COACH_CHAT_HAS_MORE && !btn) {
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chat-load-earlier';
+    btn.textContent = 'Показать раньше';
+    btn.addEventListener('click', () => loadCoachChat(true));
+    coachChatLog.prepend(btn);
+  } else if (!COACH_CHAT_HAS_MORE && btn) {
+    btn.remove();
+  }
+}
+async function openCoachChat(userId, name) {
   COACH_CHAT_USER = userId;
-  // Шторка чата в DOM раньше списка сообщений — закрываем список, чтобы он
-  // не перекрывал переписку.
+  COACH_CHAT_NAME = name || 'Игрок';
+  COACH_CHAT_BEFORE = null;
+  COACH_CHAT_LAST_ID = 0;
+  COACH_CHAT_HAS_MORE = false;
+  COACH_CHAT_OUTBOX.clear();
   ['coach-messages-sheet', 'coach-players-sheet', 'coach-apps-sheet', 'coach-registry-sheet']
     .forEach(id => document.getElementById(id)?.classList.remove('is-open'));
+  document.getElementById('coach-chat-title').textContent = 'Чат с игроком';
+  document.getElementById('coach-chat-peername').textContent = COACH_CHAT_NAME;
   coachChatSheet.classList.add('is-open');
-  await reloadCoachChat();
+  restoreCoachDraft();
+  haptic('light');
+  await loadCoachChat();
+  startCoachChatPolling();
+  setTimeout(() => document.getElementById('coach-chat-text').focus(), 150);
 }
-async function reloadCoachChat() {
+async function loadCoachChat(older = false) {
   if (!COACH_CHAT_USER) return;
+  const earlier = older ? coachChatLog.querySelector('.chat-load-earlier') : null;
+  if (earlier) { earlier.disabled = true; earlier.textContent = 'Загружаем…'; }
+  if (!older) coachChatLog.innerHTML = '<div class="chat-empty">Загружаем переписку…</div>';
+  const params = new URLSearchParams({ limit: String(COACH_CHAT_PAGE_SIZE) });
+  if (older && COACH_CHAT_BEFORE) params.set('before_id', String(COACH_CHAT_BEFORE));
   try {
-    const data = await api(`/api/coach/messages/${COACH_CHAT_USER}`);
-    const list = data.messages || data.thread || [];
-    document.getElementById('coach-chat-log').innerHTML = list.map(m =>
-      `<div class="chat-bubble ${m.from_coach ? 'chat-bubble--me' : ''}">${esc(m.text || '')}</div>`
-    ).join('') || '<div class="chat-empty">Сообщений пока нет</div>';
-  } catch (e) { toast(e.message); }
+    const data = await api(`/api/coach/messages/${COACH_CHAT_USER}?${params.toString()}`);
+    if (data.peer) renderCoachChatPeer(data.peer);
+    if (older) {
+      const prevHeight = coachChatLog.scrollHeight;
+      coachChatLog.insertAdjacentHTML('afterbegin', chatMessagesHtml(data.messages, ''));
+      coachChatLog.scrollTop = coachChatLog.scrollHeight - prevHeight;
+    } else {
+      coachChatLog.innerHTML = chatMessagesHtml(data.messages,
+        'Сообщений пока нет. Напишите первым.');
+      coachChatLog.scrollTop = coachChatLog.scrollHeight;
+    }
+    if (data.messages.length) {
+      COACH_CHAT_BEFORE = data.messages[0].id;
+      COACH_CHAT_LAST_ID = Math.max(COACH_CHAT_LAST_ID, data.messages[data.messages.length - 1].id);
+    }
+    COACH_CHAT_HAS_MORE = Boolean(data.has_more);
+    syncCoachLoadEarlier();
+    loadCoachChats();
+  } catch (e) {
+    if (!older) coachChatLog.innerHTML = `<div class="chat-empty">${esc(e.message)}</div>`;
+    else toast(e.message);
+  } finally {
+    if (earlier && earlier.isConnected) {
+      earlier.disabled = false;
+      earlier.textContent = 'Показать раньше';
+    }
+  }
 }
-document.getElementById('coach-chat-send')?.addEventListener('click', async () => {
-  const input = document.getElementById('coach-chat-text');
-  const text = input.value.trim();
-  if (!text || !COACH_CHAT_USER) return;
+function coachChatAtBottom() {
+  return coachChatLog.scrollHeight - coachChatLog.scrollTop - coachChatLog.clientHeight < 80;
+}
+function coachChatShowJump() {
+  if (coachChatLog.querySelector('.chat-jump')) return;
+  const jump = document.createElement('button');
+  jump.type = 'button';
+  jump.className = 'chat-load-earlier chat-jump';
+  jump.textContent = '↓ Новые сообщения';
+  jump.addEventListener('click', () => {
+    coachChatLog.scrollTop = coachChatLog.scrollHeight;
+    jump.remove();
+  });
+  coachChatLog.appendChild(jump);
+}
+async function pollCoachChat() {
+  if (document.hidden || !COACH_CHAT_USER ||
+      !coachChatSheet.classList.contains('is-open')) return;
   try {
-    await api(`/api/coach/messages/${COACH_CHAT_USER}`, 'POST', { text });
-    input.value = '';
-    await reloadCoachChat();
-  } catch (e) { toast(e.message); }
+    const atBottom = coachChatAtBottom();
+    const data = await api(
+      `/api/coach/messages/${COACH_CHAT_USER}?after_id=${COACH_CHAT_LAST_ID}`
+    );
+    if (data.messages.length) {
+      coachChatLog.querySelector('.chat-jump')?.remove();
+      coachChatLog.insertAdjacentHTML('beforeend', chatMessagesHtml(data.messages, ''));
+      if (atBottom) coachChatLog.scrollTop = coachChatLog.scrollHeight;
+      else coachChatShowJump();
+      COACH_CHAT_LAST_ID = data.messages[data.messages.length - 1].id;
+    }
+  } catch (e) { /* следующий опрос повторит */ }
+}
+async function coachChatPollLoop(gen) {
+  if (!COACH_CHAT_POLL || gen !== COACH_CHAT_POLL_GEN) return;
+  await pollCoachChat();
+  if (COACH_CHAT_POLL && gen === COACH_CHAT_POLL_GEN) {
+    COACH_CHAT_POLL = setTimeout(() => coachChatPollLoop(gen), 15000);
+  }
+}
+function startCoachChatPolling() {
+  stopCoachChatPolling();
+  const gen = COACH_CHAT_POLL_GEN;
+  COACH_CHAT_POLL = setTimeout(() => coachChatPollLoop(gen), 15000);
+}
+function stopCoachChatPolling() {
+  COACH_CHAT_POLL_GEN += 1;
+  if (COACH_CHAT_POLL) clearTimeout(COACH_CHAT_POLL);
+  COACH_CHAT_POLL = null;
+}
+function refreshCoachChatOutbox(clientId) {
+  const item = COACH_CHAT_OUTBOX.get(clientId);
+  if (!item) return;
+  const bubble = findChatBubble(coachChatLog, clientId);
+  if (bubble) bubble.outerHTML = chatBubbleHtml(item);
+}
+async function deliverCoachChat(item) {
+  item.pending = true;
+  item.failed = false;
+  refreshCoachChatOutbox(item.client_id);
+  try {
+    const data = await api(`/api/coach/messages/${item.user_id}`, 'POST', {
+      text: item.text, client_id: item.client_id,
+    });
+    const bubble = findChatBubble(coachChatLog, item.client_id);
+    COACH_CHAT_OUTBOX.delete(item.client_id);
+    const sent = {
+      id: data.message_id, from_me: true, text: item.text,
+      created_at: item.created_at, pending: false, failed: false,
+    };
+    if (bubble) {
+      const existing = coachChatLog.querySelector(`[data-message-id="${data.message_id}"]`);
+      if (existing && existing !== bubble) bubble.remove();
+      else bubble.outerHTML = chatBubbleHtml(sent);
+    }
+    COACH_CHAT_LAST_ID = Math.max(COACH_CHAT_LAST_ID, data.message_id || 0);
+  } catch (e) {
+    item.pending = false;
+    item.failed = true;
+    refreshCoachChatOutbox(item.client_id);
+    hapticNotify('error');
+  }
+}
+document.getElementById('coach-chat-send')?.addEventListener('click', () => {
+  const ta = document.getElementById('coach-chat-text');
+  const text = ta.value.trim();
+  if (!text || !COACH_CHAT_USER) { if (!text) toast('Введите сообщение'); return; }
+  const userId = COACH_CHAT_USER;
+  ta.value = '';
+  saveCoachDraft();
+  haptic('light');
+  let item = null;
+  for (const pending of COACH_CHAT_OUTBOX.values()) {
+    if (pending.failed && pending.text === text && pending.user_id === userId) {
+      item = pending;
+      break;
+    }
+  }
+  if (!item) {
+    item = {
+      client_id: newClientId(),
+      text,
+      user_id: userId,
+      created_at: Math.floor(Date.now() / 1000),
+      from_me: true,
+      pending: true,
+      failed: false,
+    };
+    COACH_CHAT_OUTBOX.set(item.client_id, item);
+    coachChatLog.querySelector('.chat-empty')?.remove();
+    coachChatLog.insertAdjacentHTML('beforeend', chatBubbleHtml(item));
+  }
+  coachChatLog.scrollTop = coachChatLog.scrollHeight;
+  deliverCoachChat(item);
 });
+coachChatLog?.addEventListener('click', ev => {
+  const retry = ev.target.closest('[data-chat-retry]');
+  if (!retry) return;
+  const item = COACH_CHAT_OUTBOX.get(retry.getAttribute('data-chat-retry') || '');
+  if (!item || item.pending) return;
+  haptic('light');
+  deliverCoachChat(item);
+});
+document.getElementById('coach-chat-text')?.addEventListener('input', saveCoachDraft);
+function closeCoachChat() {
+  saveCoachDraft();
+  stopCoachChatPolling();
+  coachChatSheet.classList.remove('is-open');
+}
 document.querySelectorAll('[data-coach-chat-close]').forEach(el =>
-  el.addEventListener('click', () => coachChatSheet.classList.remove('is-open')));
+  el.addEventListener('click', closeCoachChat));
+document.getElementById('coach-chat-back')?.addEventListener('click', () => {
+  closeCoachChat();
+  const sheet = document.getElementById('coach-messages-sheet');
+  if (sheet) sheet.classList.add('is-open');
+  loadCoachChats();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) pollCoachChat();
+});
+setInterval(() => {
+  const sheet = document.getElementById('coach-messages-sheet');
+  if (!document.hidden && sheet?.classList.contains('is-open')) loadCoachChats();
+}, 30000);
 
 async function loadCoachApplications() {
   const box = document.getElementById('coach-apps-list');
@@ -1489,6 +2345,14 @@ document.getElementById('coach-create-btn')?.addEventListener('click', (ev) => {
 document.getElementById('coach-create-form')?.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const f = ev.target;
+  const btn = f.querySelector('button[type="submit"]');
+  const hours = parseInt(f.rem_hours.value, 10) || 0;
+  const minutes = parseInt(f.rem_minutes.value, 10) || 0;
+  if (hours < 0 || hours > 48 || minutes < 0 || minutes > 59 ||
+      hours * 60 + minutes > 2880) {
+    toast('Напоминание: от 0 минут до 48 часов');
+    return;
+  }
   const payload = {
     date: f.date.value,
     time: f.time.value,
@@ -1497,60 +2361,51 @@ document.getElementById('coach-create-form')?.addEventListener('submit', async (
     duration_min: Number(f.duration_min.value) || 60,
     level: f.level.value,
     venue: f.venue.value,
+    reminder_enabled: f.reminder_enabled.checked,
+    reminder_offset_min: hours * 60 + minutes,
   };
+  btn.disabled = true;
   try {
-    await api('/api/coach/trainings', 'POST', payload);
+    try {
+      await api('/api/coach/trainings', 'POST', payload);
+    } catch (err) {
+      if (err.status === 409 && !payload.force) {
+        if (!confirm('Такая тренировка уже есть в расписании. Создать всё равно?')) return;
+        payload.force = true;
+        await api('/api/coach/trainings', 'POST', payload);
+      } else {
+        throw err;
+      }
+    }
     f.reset();
     document.getElementById('coach-create-wrap').hidden = true;
+    const createBtn = document.getElementById('coach-create-btn');
+    if (createBtn) createBtn.setAttribute('aria-expanded', 'false');
+    hapticNotify('success');
     toast('Тренировка создана');
     await loadSchedule({ background: false });
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    hapticNotify('error');
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 document.getElementById('coach-list')?.addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('[data-c-approve],[data-c-reject],[data-c-remove],[data-c-restore],[data-c-restore-training],[data-c-purge],[data-c-edit],[data-c-coauthors],[data-c-cancel],[data-c-add]');
+  const btn = ev.target.closest(
+    '[data-c-approve],[data-c-reject],[data-c-remove],[data-c-restore],[data-c-restore-training],[data-c-purge],[data-c-edit],[data-c-coauthors],[data-c-transfer],[data-c-cancel],[data-c-add],[data-cal]'
+  );
   if (!btn) return;
-  const pair = (btn.getAttribute('data-c-approve') || btn.getAttribute('data-c-reject')
-    || btn.getAttribute('data-c-remove') || btn.getAttribute('data-c-restore') || '').split(':');
-  try {
-    if (btn.hasAttribute('data-c-approve')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/approve`, 'POST');
-    else if (btn.hasAttribute('data-c-reject')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/reject`, 'POST');
-    else if (btn.hasAttribute('data-c-remove')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/cancel`, 'POST');
-    else if (btn.hasAttribute('data-c-restore')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/restore`, 'POST');
-    else if (btn.hasAttribute('data-c-restore-training')) await api(`/api/coach/trainings/${btn.getAttribute('data-c-restore-training')}/restore`, 'POST');
-    else if (btn.hasAttribute('data-c-purge')) await api(`/api/coach/trainings/${btn.getAttribute('data-c-purge')}/purge`, 'DELETE');
-    else if (btn.hasAttribute('data-c-edit')) {
-      const id = btn.getAttribute('data-c-edit');
-      const t = ITEMS[id];
-      const title = prompt('Название тренировки', t ? t.type : '');
-      if (!title) return;
-      await api(`/api/coach/trainings/${id}`, 'PATCH', {
-        date: t.date, time: t.time, training_type: title,
-        capacity: t.capacity, duration_min: t.duration_min, level: t.level || '',
-      });
-    } else if (btn.hasAttribute('data-c-coauthors')) {
-      const id = btn.getAttribute('data-c-coauthors');
-      const username = prompt('Telegram ID или @username соавтора');
-      if (!username) return;
-      const body = /^\d+$/.test(username) ? { telegram_id: Number(username) } : { username };
-      await api(`/api/coach/trainings/${id}/coauthors`, 'POST', body);
-    } else if (btn.hasAttribute('data-c-cancel')) {
-      const id = btn.getAttribute('data-c-cancel');
-      const reason = prompt('Причина отмены (необязательно)', '') || '';
-      await api(`/api/coach/trainings/${id}/cancel`, 'POST', { reason });
-    } else if (btn.hasAttribute('data-c-add')) {
-      const id = btn.getAttribute('data-c-add');
-      const raw = prompt('Telegram ID или @username игрока');
-      if (!raw) return;
-      const body = /^\d+$/.test(raw) ? { user_id: Number(raw) } : { username: raw };
-      await api(`/api/coach/trainings/${id}/participants`, 'POST', body);
-    }
-    toast('Готово');
-    await loadSchedule({ background: false });
-  } catch (e) { toast(e.message); }
+  if (btn.hasAttribute('data-cal')) {
+    const t = ITEMS[btn.getAttribute('data-cal')] || ITEMS_REF_COACH.find(x => String(x.id) === btn.getAttribute('data-cal'));
+    if (t) openCalendar(t.id, t.type, t.start_at, t.duration_min, t.ics_token);
+    return;
+  }
+  await handleCoachAction(btn);
 });
 
-coachPanelEl?.addEventListener('click', async (ev) => {
+document.addEventListener('click', async (ev) => {
   const noteBtn = ev.target.closest('[data-crm-note]');
   if (noteBtn) {
     const uid = noteBtn.getAttribute('data-crm-note');
@@ -1564,7 +2419,7 @@ coachPanelEl?.addEventListener('click', async (ev) => {
     return;
   }
   const chatBtn = ev.target.closest('[data-coach-chat]');
-  if (chatBtn) { openCoachChat(chatBtn.getAttribute('data-coach-chat')); return; }
+  if (chatBtn) { openCoachChat(chatBtn.getAttribute('data-coach-chat'), chatBtn.getAttribute('data-coach-chat-name') || ''); return; }
   const appApprove = ev.target.closest('[data-app-approve]');
   const appReject = ev.target.closest('[data-app-reject]');
   if (appApprove || appReject) {
@@ -2426,7 +3281,12 @@ Promise.allSettled([loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS })]).then
     params.delete('chat');
     const query = params.toString();
     history.replaceState(history.state, '', location.pathname + (query ? '?' + query : '') + location.hash);
-    openMsg(null, parseInt(chat, 10));
+    (async () => {
+      try { await APP.ready; } catch (e) { /* авторизация покажет ошибку */ }
+      const peer = parseInt(chat, 10);
+      if (APP.me && APP.me.is_coach) await openCoachChat(peer, '');
+      else openMsg(null, peer);
+    })();
     return;
   }
   const tournament = params.get('tournament');

@@ -1321,6 +1321,7 @@ async def update_training_details(
     capacity: int | None = None,
     duration_min: int | None = None,
     level: str | None = None,
+    venue: str | None = None,
     reminder_enabled: bool | None = None,
     reminder_offset_min: int | None = None,
 ) -> bool:
@@ -1361,13 +1362,14 @@ async def update_training_details(
                 "capacity = COALESCE(?, capacity), "
                 "duration_min = COALESCE(?, duration_min), "
                 "level = COALESCE(?, level), "
+                "venue = COALESCE(?, venue), "
                 "reminder_enabled = COALESCE(?, reminder_enabled), "
                 "reminder_offset_min = COALESCE(?, reminder_offset_min), "
                 "reminder_sent = CASE WHEN ? THEN 0 ELSE reminder_sent END, "
                 "updated_at = ? WHERE id = ?",
                 (
                     training_type, training_type, start_at,
-                    capacity, duration_min, level,
+                    capacity, duration_min, level, venue,
                     None if reminder_enabled is None else int(reminder_enabled),
                     reminder_offset_min, int(reset_reminder),
                     int(time.time()), training_id,

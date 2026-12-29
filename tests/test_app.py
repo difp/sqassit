@@ -5012,6 +5012,7 @@ def test_edit_training_changes_every_option_and_fills_waitlist(client):
         "capacity": 2,
         "duration_min": 90,
         "level": level,
+        "venue": "avaks",
         "reminder_enabled": False,
         "reminder_offset_min": 120,
     }
@@ -5020,14 +5021,24 @@ def test_edit_training_changes_every_option_and_fills_waitlist(client):
 
     with sqlite3.connect(settings.db_path) as conn:
         row = conn.execute(
-            "SELECT capacity, duration_min, level, reminder_enabled, "
+            "SELECT capacity, duration_min, level, venue, reminder_enabled, "
             "reminder_offset_min FROM trainings WHERE id = ?", (tid,),
         ).fetchone()
         waitlisted = conn.execute(
             "SELECT status FROM bookings WHERE training_id = ? AND user_id = 556",
             (tid,),
         ).fetchone()
-    assert row == (2, 90, level, 0, 120)
+    assert row == (2, 90, level, "avaks", 0, 120)
+    # Площадка меняется и без остальных изменений.
+    moved_venue = client.patch(
+        f"/api/coach/trainings/{tid}", headers=COACH,
+        json={**_future(18, "18:00"), "training_type": "Тест-18-18:00", "venue": "park"},
+    )
+    assert moved_venue.status_code == 200
+    with sqlite3.connect(settings.db_path) as conn:
+        assert conn.execute(
+            "SELECT venue FROM trainings WHERE id = ?", (tid,)
+        ).fetchone()[0] == "park"
     # Увеличенный лимит сразу закрывает очередь, а не ждёт отмены.
     assert waitlisted is not None and waitlisted[0] == "booked"
 
