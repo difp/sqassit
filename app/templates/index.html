@@ -21,6 +21,81 @@
   <button class="btn btn--sm" id="profile-edit" type="button">Настроить профиль</button>
   <button class="btn btn--sm" id="profile-msg" type="button">Написать тренеру<span class="chat-unread" id="msg-unread" hidden></span></button>
 </div>
+
+<!-- Тренерская панель внутри «Расписания» (видна только тренерам) -->
+<section class="coach-panel" id="coach-panel" hidden>
+  <div class="inline-row" style="margin-bottom:8px">
+    <h2 class="section-title" style="margin:0">Панель тренера</h2>
+    <button class="btn btn--sm btn--primary" id="coach-create-btn" type="button">+ Занятие</button>
+  </div>
+  <div class="card card--form" id="coach-create-wrap" hidden>
+    <form id="coach-create-form">
+      <div class="row2">
+        <label class="field"><span class="label">Дата</span>
+          <input class="input" name="date" type="date" required></label>
+        <label class="field"><span class="label">Время · 24 ч</span>
+          <input class="input" id="training-time" name="time" type="text" inputmode="numeric"
+                 pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" maxlength="5" value="19:00" required></label>
+      </div>
+      <label class="field"><span class="label">Название</span>
+        <input class="input" name="training_type" type="text" value="Мини-группа" maxlength="100" required></label>
+      <div class="row2">
+        <label class="field"><span class="label">Тип</span>
+          <select class="input" name="kind">
+            <option value="Мини-группа">Мини-группа</option>
+            <option value="Групповая тренировка">Групповая тренировка</option>
+          </select></label>
+        <label class="field"><span class="label">Уровень</span>
+          <select class="input" name="level" id="coach-create-level">
+            <option value="">Не указан</option>
+          </select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Мест</span>
+          <input class="input" name="capacity" type="number" min="1" max="100" value="3" required></label>
+        <label class="field"><span class="label">Минут</span>
+          <input class="input" name="duration_min" type="number" min="15" max="600" value="60"></label>
+      </div>
+      <label class="field"><span class="label">Площадка</span>
+        <select class="input" name="venue">
+          <option value="park">Park Krasnodar</option>
+          <option value="avaks">Авакс</option>
+        </select></label>
+      <button class="btn btn--primary btn--block" type="submit">Создать тренировку</button>
+    </form>
+  </div>
+  <div class="segmented" id="coach-seg" role="group" aria-label="Тренерские занятия">
+    <button type="button" data-coach-view="active" class="is-active">Активные</button>
+    <button type="button" data-coach-view="history">История</button>
+    <button type="button" data-coach-view="deleted">Корзина</button>
+  </div>
+  <div id="coach-list"><div class="hint" style="padding:10px 0">Загружаем занятия…</div></div>
+  <div id="coach-moderation-log-wrap" hidden>
+    <p class="hint">Журнал действий тренера по своим занятиям.</p>
+    <div id="coach-moderation-log"></div>
+  </div>
+
+  <details class="card" id="coach-crm-details">
+    <summary>Игроки (CRM)</summary>
+    <input class="input" id="coach-players-search" type="search" placeholder="Имя, @username или заметка" style="margin-top:10px">
+    <div id="coach-players-list"></div>
+  </details>
+  <details class="card" id="coach-messages-details">
+    <summary>Сообщения игроков</summary>
+    <div id="coach-chats-list"></div>
+  </details>
+  <details class="card" id="coach-apps-details" hidden>
+    <summary>Заявки в тренеры</summary>
+    <div id="coach-apps-list"></div>
+  </details>
+  <details class="card" id="coach-registry-details" hidden>
+    <summary>Тренеры клуба</summary>
+    <div id="coach-registry-list"></div>
+    <label class="field" style="margin-top:10px"><span class="label">Добавить тренера</span>
+      <input class="input" id="coach-registry-input" placeholder="telegram_id или @username"></label>
+    <button class="btn btn--primary btn--block" id="coach-registry-add" type="button">Добавить тренера</button>
+  </details>
+</section>
 <div style="height:18px"></div>
 
 <div id="loading" class="loading-state" role="status" aria-live="polite">
@@ -125,6 +200,32 @@
         <span class="hint hint--tight">Виден только тренеру. Можно поделиться контактом через /phone в боте.</span></label>
     </section>
 
+    <section class="settings-block" aria-labelledby="profile-road-title">
+      <h3 class="settings-block__title" id="profile-road-title">Дорога до клуба</h3>
+      <p class="hint">Район виден только вам и используется для подсказки о пробках.</p>
+      <label class="field"><span class="label">Мой район</span>
+        <select class="input" id="profile-district">
+          <option value="">Не выбран</option>
+          <option value="center">Центр</option>
+          <option value="festivalny">Фестивальный</option>
+          <option value="cheremushki">Черёмушки</option>
+          <option value="yubileiny">Юбилейный</option>
+          <option value="gidrostroiteley">Гидростроителей</option>
+        </select></label>
+      <div class="settings-list">
+        <label class="setting-row">
+          <span class="setting-row__text">
+            <span class="setting-row__title">Подсказка о дороге</span>
+            <span class="setting-row__hint">Тихая строка в сегодняшнем занятии, куда вы записаны.</span>
+          </span>
+          <span class="switch">
+            <input id="profile-traffic" type="checkbox" aria-label="Подсказка о дороге">
+            <span></span>
+          </span>
+        </label>
+      </div>
+    </section>
+
     <section class="settings-block" aria-labelledby="profile-privacy-title">
       <h3 class="settings-block__title" id="profile-privacy-title">Приватность</h3>
       <label class="field"><span class="label">Как показываться в списке участников</span>
@@ -182,6 +283,16 @@
         </label>
         <label class="setting-row">
           <span class="setting-row__text">
+            <span class="setting-row__title">Напоминание за день</span>
+            <span class="setting-row__hint">Один раз в 11:00–18:00 накануне, если в группе есть свободные места.</span>
+          </span>
+          <span class="switch">
+            <input id="profile-notify-day-before" type="checkbox" aria-label="Напоминание за день">
+            <span></span>
+          </span>
+        </label>
+        <label class="setting-row">
+          <span class="setting-row__text">
             <span class="setting-row__title">Сообщения</span>
             <span class="setting-row__hint">Личные сообщения от тренера.</span>
           </span>
@@ -192,6 +303,15 @@
         </label>
       </div>
       <p class="hint hint--tight">Если общий переключатель выключен, бот не присылает уведомления выбранных тем.</p>
+    </section>
+
+    <section class="settings-block" id="apply-section" aria-labelledby="apply-title">
+      <h3 class="settings-block__title" id="apply-title">Стать тренером</h3>
+      <div id="apply-status" class="hint" style="margin-bottom:10px"></div>
+      <label class="field"><span class="label">Расскажите о себе</span>
+        <textarea class="input" id="apply-text" rows="3" maxlength="1000"
+                  placeholder="Опыт, где играли/тренировали, зачем вам роль тренера"></textarea></label>
+      <button class="btn btn--primary btn--block" id="apply-send" type="button">Отправить заявку</button>
     </section>
     </div>
     <div class="sheet__footer">
@@ -235,6 +355,31 @@
     </div>
   </div>
 </div>
+<!-- Bottom sheet: как доехать -->
+<div class="sheet" id="traffic-sheet">
+  <div class="sheet__backdrop" data-traffic-close></div>
+  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="traffic-title">
+    <div class="sheet__handle"></div>
+    <button class="sheet__close" type="button" data-traffic-close aria-label="Закрыть">×</button>
+    <h2 class="sheet__title" id="traffic-title">Как доехать</h2>
+    <div id="traffic-content"></div>
+  </div>
+</div>
+
+<!-- Bottom sheet: чат тренера с игроком -->
+<div class="sheet" id="coach-chat-sheet">
+  <div class="sheet__backdrop" data-coach-chat-close></div>
+  <div class="sheet__panel" role="dialog" aria-modal="true" aria-labelledby="coach-chat-title">
+    <div class="sheet__handle"></div>
+    <button class="sheet__close" type="button" data-coach-chat-close aria-label="Закрыть">×</button>
+    <h2 class="sheet__title" id="coach-chat-title">Чат с игроком</h2>
+    <div class="chat-log" id="coach-chat-log" style="min-height:180px"></div>
+    <textarea class="input" id="coach-chat-text" rows="2" maxlength="1000"
+              placeholder="Ответить игроку…"></textarea>
+    <button class="btn btn--primary btn--block" id="coach-chat-send" type="button" style="margin-top:10px">Отправить</button>
+  </div>
+</div>
+
 <!-- Bottom sheet: кто записан на занятие -->
 <div class="sheet" id="participants-sheet">
   <div class="sheet__backdrop" data-part-close></div>
@@ -251,24 +396,124 @@
 <script>
 const ITEMS = {};
 
-function participantsLine(list, trainingId) {
-  if (!list.length) {
+function shortName(p) {
+  return p.short_name || p.first_name || 'Игрок';
+}
+
+function participantsLine(list, trainingId, waitlist) {
+  const wait = Array.isArray(waitlist) ? waitlist : [];
+  if (!list.length && !wait.length) {
     return '<div class="t-people"><span class="t-names">Пока никто не записан</span></div>';
   }
   const stack = '<span class="avatar-stack">' +
     list.slice(0, 5).map(p =>
       avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)).join('') + '</span>';
-  const names = list.map(p => esc(p.first_name)).join(', ');
-  // Вся строка — одна кнопка: имена внутри списка, а не отдельные ссылки.
+  const names = list.map(p => esc(shortName(p))).join(', ') || 'Пока никто не записан';
+  const waitText = wait.length
+    ? ` · очередь: ${wait.map(p => esc(shortName(p))).join(', ')}`
+    : '';
   return `<button type="button" class="t-people t-people--open" data-participants="${trainingId}"
       aria-label="Участники: ${names}. Открыть список">
-    ${stack}<span class="t-names">${names}</span>
+    ${stack}<span class="t-names">${names}${waitText}</span>
     <svg class="t-people__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
          stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M9 18l6-6-6-6"/>
     </svg>
   </button>`;
 }
+
+// ===== Пробки: тихая строка только у сегодняшнего занятия, куда игрок записан =====
+let TRAFFIC = null;
+function isTodayEpoch(epoch) {
+  const d = new Date(Number(epoch) * 1000);
+  const now = new Date();
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+}
+function trafficFor(t) {
+  if (!TRAFFIC || !TRAFFIC.available || !TRAFFIC.show_traffic) return null;
+  if (!t.is_booked || t.is_past || !isTodayEpoch(t.start_at)) return null;
+  if (Number(t.start_at) <= Math.floor(Date.now() / 1000)) return null;
+  const payload = TRAFFIC.traffic;
+  if (!payload || !payload.available) return null;
+  const my = (payload.districts || []).find(d => d.id === TRAFFIC.district);
+  return { payload, my, district: TRAFFIC.district };
+}
+function roadLabels() {
+  return { free: 'свободно', busy: 'пробки', jam: 'сильные пробки' };
+}
+function trafficLine(t) {
+  const info = trafficFor(t);
+  if (!info) return '';
+  const p = info.payload;
+  let text;
+  if (info.my) {
+    text = `из ${esc(info.my.title)} <b>~${info.my.minutes} мин</b> · ` +
+      `<span class="level-${esc(info.my.level)}">${esc(info.my.level_label)}</span>`;
+  } else {
+    text = `до ${esc(p.park_name || 'Park Krasnodar')} <b>~${p.min_minutes}–${p.max_minutes} мин</b> · ` +
+      `<span class="level-${esc(p.worst_level)}">${esc(p.worst_level_label)}</span>`;
+  }
+  return `<button type="button" class="commute" data-traffic-training="${t.id}" aria-label="Как доехать">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M5 16V9l2-5h10l2 5v7"/><path d="M3 16h18"/><circle cx="7.5" cy="16.5" r="1.8"/><circle cx="16.5" cy="16.5" r="1.8"/>
+    </svg>
+    <span class="commute__text">${text}</span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+  </button>`;
+}
+
+// ===== Дополнительная тренировка из очереди =====
+function extraBlock(t) {
+  const ex = t.extra;
+  if (!ex) return '';
+  const offer = ex.offer;
+  const cand = ex.candidate;
+  const source = offer || cand;
+  if (!source) return '';
+  const parts = [];
+  parts.push(`<div class="extra-box__title">Дополнительная тренировка ${esc(source.direction_label || '')}</div>`);
+  const when = `${esc(source.date || '')} в ${esc(source.time || '')}`;
+  parts.push(`<div class="extra-box__text">${when} · ${esc(source.training_type || ex.training_type || 'Тренировка')} · ${source.duration_min || 60} мин · есть свободный корт</div>`);
+  const invited = (source.invited || []).map(i =>
+    `${esc(i.short_name || i.first_name || 'Игрок')}${i.response === 'ready' ? ' ✓' : i.response === 'declined' ? ' ✕' : ''}`
+  ).join(', ');
+  if (invited) parts.push(`<div class="extra-box__text">Приглашены: ${invited}</div>`);
+  const myResp = offer ? offer.my_response : (source.invited || []).find(i => i.is_me)?.response;
+  if (offer && offer.status === 'pending_coach') {
+    parts.push('<div class="extra-box__text">Оба игрока готовы. Тренер бронирует корт и подтверждает тренировку.</div>');
+  } else if (offer && offer.status === 'created') {
+    parts.push('<div class="extra-box__text">Тренировка создана — вы записаны.</div>');
+  } else if (myResp === 'declined') {
+    parts.push('<div class="extra-box__text">Вы отказались от дополнительной тренировки.</div>');
+  } else if (myResp === 'ready') {
+    parts.push('<div class="extra-box__text">Вы готовы прийти. Ждём ответ второго игрока.</div>');
+  } else if (ex.available) {
+    const target = offer ? `data-extra-offer="${offer.id}"` : `data-extra-training="${t.id}"`;
+    parts.push(`<div class="extra-box__actions">
+      <button type="button" class="btn btn--primary btn--sm" ${target} data-extra-response="ready">Я готов прийти</button>
+      <button type="button" class="btn btn--sm" ${target} data-extra-response="declined">Не смогу</button>
+    </div>`);
+  }
+  if (ex.offer && ex.offer.status === 'pending_coach') {
+    parts.push(`<div class="extra-box__actions">
+      <select class="input" id="extra-court-${ex.offer.id}" style="flex:1 1 90px;min-height:44px">
+        <option value="1">Корт 1</option><option value="2">Корт 2</option><option value="3">Корт 3</option>
+      </select>
+      <button type="button" class="btn btn--primary btn--sm" data-extra-confirm="${ex.offer.id}">Корт забронирован — создать</button>
+      <button type="button" class="btn btn--sm" data-extra-decline="${ex.offer.id}">Отклонить</button>
+    </div>`);
+  }
+  if (stateIsCoach && ex.candidate && !offer) {
+    parts.push(`<div class="extra-box__actions">
+      <button type="button" class="btn btn--primary btn--sm" data-extra-propose="${t.id}">Предложить игрокам</button>
+    </div>`);
+  }
+  return `<div class="extra-box">${parts.join('')}</div>`;
+}
+let stateIsCoach = false;
 
 function coachHtml(c, trainingId) {
   if (!c) return '';
@@ -344,8 +589,10 @@ function trainingCard(t) {
       ${t.level ? levelPill(t.level) : ''}
     </div>
     ${badges ? `<div class="t-badges">${badges}</div>` : ''}
-    ${participantsLine(t.participants, t.id)}
+    ${participantsLine(t.participants, t.id, t.waitlist)}
+    ${trafficLine(t)}
     ${coachHtml(t.coach, t.id)}
+    ${extraBlock(t)}
     ${action}
     ${showTournament ? `<button type="button" class="training-grid-action" data-tournament="${t.id}" aria-label="Открыть сетку турнира"><span class="training-grid-action__label">Сетка</span></button>` : ''}
   </div>`;
@@ -370,6 +617,97 @@ function showScheduleError(message) {
 
 let SCHEDULE_DATA = [];
 let SCHEDULE_SIGNATURE = '';
+let COACH_VIEW = 'active';
+
+function coachParticipantRow(t, p) {
+  const status = p.status;
+  const badge = status === 'booked' ? '<span class="badge badge--success">Записан</span>'
+    : status === 'waitlist' ? '<span class="badge badge--warn">Очередь</span>'
+    : status === 'pending' ? '<span class="badge badge--warn">Заявка</span>'
+    : status === 'rejected' ? '<span class="badge badge--muted">Отклонён</span>'
+    : '<span class="badge badge--muted">Снят</span>';
+  let actions = '';
+  if (status === 'pending') {
+    actions = `<button class="btn btn--primary btn--sm" data-c-approve="${t.id}:${p.telegram_id}">Одобрить</button>
+      <button class="btn btn--danger btn--sm" data-c-reject="${t.id}:${p.telegram_id}">Отклонить</button>`;
+  } else if (status === 'cancelled') {
+    actions = `<button class="btn btn--sm" data-c-restore="${t.id}:${p.telegram_id}">Вернуть</button>`;
+  } else if (status === 'booked' || status === 'waitlist') {
+    actions = `<button class="btn btn--danger btn--sm" data-c-remove="${t.id}:${p.telegram_id}">Снять</button>`;
+  }
+  return `<div class="p-row" style="display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--border);flex-wrap:wrap">
+    ${avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)}
+    <div style="flex:1;min-width:120px">
+      <div style="font-weight:600;font-size:14px">${esc(p.first_name || 'Игрок')}</div>
+      <div class="hint" style="margin:0">${esc(p.username || '')}${p.username ? ' · ' : ''}${badge}</div>
+    </div>
+    <div class="coach-actions-row" style="margin:0">${actions}</div>
+  </div>`;
+}
+
+function coachTrainingCard(t, own = true) {
+  const pending = t.pending_count || 0;
+  const wait = t.waitlist_count || 0;
+  const list = (t.participants || []).map(p => coachParticipantRow(t, p)).join('')
+    || '<div class="hint" style="padding:8px 0">Пока никто не записан</div>';
+  const ownBtns = own ? `
+    <div class="coach-actions-row">
+      <button type="button" class="btn btn--sm" data-c-edit="${t.id}">Изменить</button>
+      <button type="button" class="btn btn--sm" data-c-coauthors="${t.id}">Соавторы</button>
+      <button type="button" class="btn btn--sm btn--danger" data-c-cancel="${t.id}">Отменить</button>
+    </div>` : '';
+  return `<div class="card" data-training-card="${t.id}">
+    <div class="t-top">
+      <div class="t-time-line"><div class="t-time">${esc(t.time)}</div>${trainingLiveIndicator(t)}</div>
+      <div class="t-occ"><b>${t.booked_count}</b> из ${t.capacity} мест</div>
+    </div>
+    <div class="t-title">${esc(t.type)}${pending ? ` <span class="badge badge--warn">Заявки: ${pending}</span>` : ''}</div>
+    <div class="t-meta"><span>${esc(fmtDay(t.date))}</span>${t.level ? levelPill(t.level) : ''}${t.venue === 'avaks' ? '<span>Авакс</span>' : ''}${t.court_number ? `<span>Корт №${t.court_number}</span>` : ''}</div>
+    <div class="t-badges"><span class="badge badge--muted">Очередь: ${wait}</span>${t.cancel_reason ? `<span class="badge badge--muted">${esc(t.cancel_reason)}</span>` : ''}</div>
+    ${extraBlock(t)}
+    ${ownBtns}
+    <details class="disclosure" open>
+      <summary>Участники${pending ? ` · заявок ${pending}` : ''}</summary>
+      <div>${list}</div>
+      <button type="button" class="btn btn--sm btn--block" data-c-add="${t.id}">Записать игрока</button>
+    </details>
+  </div>`;
+}
+
+function renderCoachTrainings(trainings) {
+  const loading = document.getElementById('loading');
+  if (loading) loading.hidden = true;
+  const schedule = document.getElementById('schedule');
+  const empty = document.getElementById('empty');
+  hideScheduleError();
+  Object.keys(ITEMS).forEach(key => delete ITEMS[key]);
+  trainings.forEach(t => { ITEMS[t.id] = t; });
+  if (!trainings.length) {
+    schedule.innerHTML = '';
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  schedule.innerHTML = trainings.map(t =>
+    COACH_VIEW === 'deleted' ? deletedCoachCard(t) : coachTrainingCard(t, COACH_VIEW === 'active')
+  ).join('');
+}
+
+function deletedCoachCard(t) {
+  return `<div class="card" data-training-card="${t.id}">
+    <div class="t-top">
+      <div class="t-time" style="opacity:.6">${esc(t.time)}</div>
+      <div class="t-occ">${t.duration_min} мин</div>
+    </div>
+    <div class="t-title">${esc(t.type)}</div>
+    <div class="t-meta"><span>${esc(fmtDay(t.date))}</span></div>
+    ${t.cancel_reason ? `<div class="t-badges"><span class="badge badge--muted">${esc(t.cancel_reason)}</span></div>` : ''}
+    <div class="t-actions">
+      <button class="btn btn--primary" data-c-restore-training="${t.id}">Восстановить</button>
+      <button class="btn btn--danger" data-c-purge="${t.id}">Удалить навсегда</button>
+    </div>
+  </div>`;
+}
 
 // seconds_left меняется каждую секунду и не должен считаться изменением
 // расписания: иначе фоновый опрос пересобирал бы все карточки и аватарки.
@@ -515,8 +853,16 @@ async function loadSchedule({ background = false, timeout = REQUEST_TIMEOUT_MS }
   try {
     const data = await api('/api/trainings', 'GET', null, { timeout });
     if (request !== scheduleRequest) return;
-    cacheWrite('schedule', data.trainings);
-    renderSchedule(data.trainings);
+    if (data.mode === 'coach') {
+      stateIsCoach = true;
+      COACH_VIEW = COACH_VIEW || 'active';
+      renderCoachTrainings(data.trainings);
+      const panel = document.getElementById('coach-panel');
+      if (panel) panel.hidden = false;
+    } else {
+      cacheWrite('schedule', data.trainings);
+      renderSchedule(data.trainings);
+    }
   } catch (e) {
     if (request !== scheduleRequest) return;
     const hasRendered = Boolean(document.querySelector('#schedule .day'));
@@ -553,6 +899,12 @@ async function loadProfile() {
   toggle.disabled = false;
   syncNotificationControls();
   paintProfile();
+  if (typeof window.paintHeaderAvatar === 'function') window.paintHeaderAvatar();
+  loadApplyStatus();
+  if (APP.me.is_coach) {
+    const panel = document.getElementById('coach-panel');
+    if (panel) panel.hidden = false;
+  }
 }
 
 document.getElementById('notif-toggle').addEventListener('change', async (ev) => {
@@ -576,6 +928,67 @@ document.getElementById('schedule-retry').addEventListener('click', () => {
 });
 
 document.getElementById('schedule').addEventListener('click', async (ev) => {
+  const trafficBtn = ev.target.closest('[data-traffic-training]');
+  if (trafficBtn) { openTrafficSheet(parseInt(trafficBtn.getAttribute('data-traffic-training'), 10)); return; }
+  const extraBtn = ev.target.closest('[data-extra-response]');
+  if (extraBtn) { respondExtra(extraBtn, extraBtn.getAttribute('data-extra-response')); return; }
+  const extraPropose = ev.target.closest('[data-extra-propose]');
+  if (extraPropose) { proposeExtra(extraPropose.getAttribute('data-extra-propose')); return; }
+  const extraConfirm = ev.target.closest('[data-extra-confirm]');
+  if (extraConfirm) { confirmExtra(extraConfirm.getAttribute('data-extra-confirm')); return; }
+  const extraDecline = ev.target.closest('[data-extra-decline]');
+  if (extraDecline) {
+    try {
+      await api(`/api/coach/extra/${extraDecline.getAttribute('data-extra-decline')}/decline`, 'POST', { reason: '' });
+      toast('Предложение закрыто');
+      await loadSchedule({ background: false });
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  const coachAction = ev.target.closest(
+    '[data-c-approve],[data-c-reject],[data-c-remove],[data-c-restore],[data-c-restore-training],[data-c-purge],[data-c-edit],[data-c-coauthors],[data-c-cancel],[data-c-add]'
+  );
+  if (coachAction) {
+    const pair = (coachAction.getAttribute('data-c-approve') || coachAction.getAttribute('data-c-reject')
+      || coachAction.getAttribute('data-c-remove') || coachAction.getAttribute('data-c-restore') || '').split(':');
+    try {
+      if (coachAction.hasAttribute('data-c-approve')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/approve`, 'POST');
+      else if (coachAction.hasAttribute('data-c-reject')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/reject`, 'POST');
+      else if (coachAction.hasAttribute('data-c-remove')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/cancel`, 'POST');
+      else if (coachAction.hasAttribute('data-c-restore')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/restore`, 'POST');
+      else if (coachAction.hasAttribute('data-c-restore-training')) await api(`/api/coach/trainings/${coachAction.getAttribute('data-c-restore-training')}/restore`, 'POST');
+      else if (coachAction.hasAttribute('data-c-purge')) await api(`/api/coach/trainings/${coachAction.getAttribute('data-c-purge')}/purge`, 'DELETE');
+      else if (coachAction.hasAttribute('data-c-edit')) {
+        const id = coachAction.getAttribute('data-c-edit');
+        const t = ITEMS[id];
+        const title = prompt('Название тренировки', t ? t.type : '');
+        if (!title) return;
+        await api(`/api/coach/trainings/${id}`, 'PATCH', {
+          date: t.date, time: t.time, training_type: title,
+          capacity: t.capacity, duration_min: t.duration_min, level: t.level || '',
+        });
+      } else if (coachAction.hasAttribute('data-c-coauthors')) {
+        const id = coachAction.getAttribute('data-c-coauthors');
+        const username = prompt('Telegram ID или @username соавтора');
+        if (!username) return;
+        const body = /^\d+$/.test(username) ? { telegram_id: Number(username) } : { username };
+        await api(`/api/coach/trainings/${id}/coauthors`, 'POST', body);
+      } else if (coachAction.hasAttribute('data-c-cancel')) {
+        const id = coachAction.getAttribute('data-c-cancel');
+        const reason = prompt('Причина отмены (необязательно)', '') || '';
+        await api(`/api/coach/trainings/${id}/cancel`, 'POST', { reason });
+      } else if (coachAction.hasAttribute('data-c-add')) {
+        const id = coachAction.getAttribute('data-c-add');
+        const raw = prompt('Telegram ID или @username игрока');
+        if (!raw) return;
+        const body = /^\d+$/.test(raw) ? { user_id: Number(raw) } : { username: raw };
+        await api(`/api/coach/trainings/${id}/participants`, 'POST', body);
+      }
+      toast('Готово');
+      await loadSchedule({ background: false });
+    } catch (e) { toast(e.message); }
+    return;
+  }
   const partId = ev.target.closest('[data-participants]')?.getAttribute('data-participants');
   if (partId) { openParticipants(parseInt(partId, 10)); return; }
   const tournamentId = ev.target.closest('[data-tournament]')?.getAttribute('data-tournament');
@@ -660,6 +1073,402 @@ document.getElementById('tournament-history-list').addEventListener('click', asy
   catch (e) { toast(e.message); }
 });
 
+// ===== Пробки =====
+async function loadTraffic() {
+  try {
+    TRAFFIC = await api('/api/traffic');
+  } catch (e) {
+    TRAFFIC = null;
+  }
+  if (!stateIsCoach && SCHEDULE_DATA.length) {
+    SCHEDULE_SIGNATURE = '';
+    renderSchedule(SCHEDULE_DATA);
+  }
+}
+
+function departLabel(startAt, minutes) {
+  const d = new Date(Number(startAt) * 1000);
+  const total = d.getHours() * 60 + d.getMinutes() - Number(minutes) - 15;
+  const rounded = Math.max(0, Math.floor(total / 5) * 5);
+  const hh = String(Math.floor(rounded / 60) % 24).padStart(2, '0');
+  const mm = String(rounded % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+async function saveProfilePatch(overrides) {
+  const data = await api('/api/me/profile', 'PUT', profilePayload(overrides));
+  APP.me = Object.assign({}, APP.me, data.profile);
+  syncNotificationControls();
+  return data;
+}
+
+const trafficSheet = document.getElementById('traffic-sheet');
+let TRAFFIC_TRAINING_ID = null;
+
+function renderTrafficSheet(trainingId) {
+  const t = ITEMS[trainingId];
+  const box = document.getElementById('traffic-content');
+  if (!t || !TRAFFIC || !TRAFFIC.available) return;
+  const p = TRAFFIC.traffic;
+  const my = (p.districts || []).find(d => d.id === TRAFFIC.district);
+  const hero = my
+    ? `<div class="trip-depart">Выехать к ${departLabel(t.start_at, my.minutes)}</div>
+       <div class="hint">из ${esc(my.title)} · ~${my.minutes} мин · <span class="level-${esc(my.level)}">${esc(my.level_title)}</span></div>`
+    : `<div class="trip-depart">В пути сейчас ~${p.min_minutes}–${p.max_minutes} мин</div>
+       <div class="hint">${esc(p.worst_level_title)} · выберите свой район ниже</div>`;
+  const rows = (p.districts || []).map(d => `
+    <button type="button" class="traffic-row${d.id === TRAFFIC.district ? ' is-active' : ''}" data-traffic-district="${esc(d.id)}">
+      <span class="traffic-row__title">${esc(d.title)}</span>
+      <span class="traffic-row__min">~${d.minutes} мин</span>
+      <span class="level-${esc(d.level)}">${esc(d.level_label)}</span>
+    </button>`).join('');
+  const updated = new Date(Number(p.updated_at) * 1000);
+  const hhmm = String(updated.getHours()).padStart(2, '0') + ':' + String(updated.getMinutes()).padStart(2, '0');
+  box.innerHTML = `${hero}
+    <div class="traffic-list" style="margin-top:14px">${rows}</div>
+    <p class="hint">Откуда выезжаете — выберите район, он сохранится в профиле.</p>
+    <a class="btn btn--block" href="${esc(my ? my.map_url : p.park_map_url)}" target="_blank" rel="noopener">Открыть в Картах</a>
+    <button type="button" class="btn btn--block" id="traffic-hide" style="margin-top:8px">Скрыть подсказку</button>
+    <p class="hint" style="margin-top:10px">Данные о пробках: Яндекс Карты · ${hhmm}</p>`;
+}
+
+function openTrafficSheet(trainingId) {
+  if (!TRAFFIC || !TRAFFIC.available) return;
+  TRAFFIC_TRAINING_ID = trainingId;
+  renderTrafficSheet(trainingId);
+  trafficSheet.classList.add('is-open');
+  haptic('light');
+}
+function closeTrafficSheet() { trafficSheet.classList.remove('is-open'); }
+document.querySelectorAll('[data-traffic-close]').forEach(el =>
+  el.addEventListener('click', closeTrafficSheet));
+document.getElementById('traffic-content').addEventListener('click', async (ev) => {
+  const district = ev.target.closest('[data-traffic-district]')?.getAttribute('data-traffic-district');
+  if (district) {
+    try {
+      await saveProfilePatch({ district, show_traffic: true });
+      await loadTraffic();
+      renderTrafficSheet(TRAFFIC_TRAINING_ID);
+      toast('Район сохранён');
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (ev.target.closest('#traffic-hide')) {
+    try {
+      await saveProfilePatch({ show_traffic: false });
+      await loadTraffic();
+      closeTrafficSheet();
+      toast('Подсказка скрыта');
+    } catch (e) { toast(e.message); }
+  }
+});
+
+// ===== Дополнительная тренировка =====
+async function respondExtra(el, response) {
+  const offer = el.getAttribute('data-extra-offer');
+  const training = el.getAttribute('data-extra-training');
+  try {
+    const url = offer ? `/api/extra/${offer}/respond` : `/api/trainings/${training}/extra/respond`;
+    const r = await api(url, 'POST', { response });
+    if (r.status === 'pending_coach') toast('Вы готовы. Ждём второго игрока.');
+    else if (r.status === 'declined_by_player') toast('Ответ сохранён');
+    else if (r.status === 'cancelled_slot_taken') toast('Корт заняли — ищем запасной час');
+    else toast('Ответ сохранён');
+    await refreshAfterAction();
+  } catch (e) { toast(e.message); }
+}
+
+async function proposeExtra(trainingId) {
+  try {
+    await api(`/api/coach/trainings/${trainingId}/extra/offer`, 'POST');
+    toast('Предложение отправлено игрокам');
+    await loadSchedule({ background: false });
+  } catch (e) { toast(e.message); }
+}
+
+async function confirmExtra(offerId) {
+  const court = Number(document.getElementById(`extra-court-${offerId}`)?.value || 1);
+  try {
+    const r = await api(`/api/coach/extra/${offerId}/confirm`, 'POST', {
+      court_number: court, court_booked: true,
+    });
+    toast(r.training_id ? 'Тренировка создана' : 'Готово');
+    await loadSchedule({ background: false });
+  } catch (e) { toast(e.message); }
+}
+
+async function refreshAfterAction() {
+  if (stateIsCoach) await loadSchedule({ background: false });
+  else await loadSchedule({ background: false });
+}
+
+// ===== Тренерская панель в «Расписании» =====
+const coachList = document.getElementById('coach-list');
+const coachPanelEl = document.getElementById('coach-panel');
+
+async function loadCoachView(view) {
+  COACH_VIEW = view;
+  document.querySelectorAll('#coach-seg [data-coach-view]').forEach(b =>
+    b.classList.toggle('is-active', b.getAttribute('data-coach-view') === view));
+  try {
+    const url = view === 'active' ? '/api/coach/trainings'
+      : view === 'history' ? '/api/coach/history' : '/api/coach/deleted';
+    const data = await api(url);
+    ITEMS_REF_COACH = data.trainings;
+    if (view === 'active') {
+      SCHEDULE_DATA = data.trainings;
+      renderCoachTrainings(data.trainings);
+    } else {
+      coachList.innerHTML = data.trainings.length
+        ? data.trainings.map(t => view === 'deleted' ? deletedCoachCard(t) : coachTrainingCard(t, false)).join('')
+        : '<div class="empty empty--inline"><div>Пусто</div></div>';
+    }
+  } catch (e) { toast(e.message); }
+}
+let ITEMS_REF_COACH = [];
+
+async function loadCoachMeta() {
+  if (!APP.me || !APP.me.is_coach) return;
+  const panel = document.getElementById('coach-panel');
+  if (panel) panel.hidden = false;
+  try {
+    const log = await api('/api/coach/moderation-log?limit=50');
+    const wrap = document.getElementById('coach-moderation-log-wrap');
+    if (wrap) wrap.hidden = !log.log.length;
+    document.getElementById('coach-moderation-log').innerHTML = log.log.map(item =>
+      `<div class="hint" style="padding:4px 0">${esc(new Date(item.created_at * 1000).toLocaleString('ru-RU'))} · ${esc(item.action)} · ${esc(item.actor_name || '')}${item.reason ? ' · ' + esc(item.reason) : ''}</div>`
+    ).join('');
+  } catch (e) { /* журнал не критичен */ }
+  if (APP.me.is_manager) {
+    document.getElementById('coach-apps-details').hidden = false;
+    document.getElementById('coach-registry-details').hidden = false;
+    loadCoachApplications();
+    loadCoachRegistry();
+  }
+  loadCoachPlayers('');
+  loadCoachChats();
+}
+
+async function loadCoachPlayers(query) {
+  const box = document.getElementById('coach-players-list');
+  if (!box) return;
+  try {
+    const data = await api('/api/coach/players' + (query ? `?q=${encodeURIComponent(query)}` : ''));
+    box.innerHTML = (data.players || []).map(p => `
+      <div class="coach-item" style="padding:8px 0;border-top:1px solid var(--border)">
+        <div style="display:flex;align-items:center;gap:8px">
+          ${avatarHtml(p.first_name, p.avatar_url, true, p.avatar_emoji)}
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:14px">${esc(p.first_name || '')}</div>
+            <div class="hint" style="margin:0">${esc(p.username || '')}${p.phone ? ' · ' + esc(p.phone) : ''}</div>
+          </div>
+          <button type="button" class="btn btn--sm" data-crm-note="${p.telegram_id}">Заметка</button>
+        </div>
+        ${p.notes ? `<div class="hint" style="margin-top:4px">${esc(p.notes)}</div>` : ''}
+      </div>`).join('') || '<div class="hint">Ничего не найдено</div>';
+  } catch (e) { box.innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
+}
+document.getElementById('coach-players-search')?.addEventListener('input', (ev) => {
+  clearTimeout(window.__crmTimer);
+  window.__crmTimer = setTimeout(() => loadCoachPlayers(ev.target.value.trim()), 250);
+});
+
+async function loadCoachChats() {
+  const box = document.getElementById('coach-chats-list');
+  if (!box) return;
+  try {
+    const data = await api('/api/coach/messages');
+    const list = data.threads || data.conversations || data.messages || [];
+    box.innerHTML = list.length ? list.map(c => `
+      <button type="button" class="list-action" data-coach-chat="${c.user_id || c.telegram_id}">
+        <span>${esc(c.first_name || 'Игрок')}${c.unread ? ` · новых ${c.unread}` : ''}</span>
+        <span>${esc((c.last_message || c.text || '').slice(0, 40))}</span>
+      </button>`).join('') : '<div class="hint">Сообщений пока нет</div>';
+  } catch (e) { box.innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
+}
+
+const coachChatSheet = document.getElementById('coach-chat-sheet');
+let COACH_CHAT_USER = null;
+async function openCoachChat(userId) {
+  COACH_CHAT_USER = userId;
+  coachChatSheet.classList.add('is-open');
+  await reloadCoachChat();
+}
+async function reloadCoachChat() {
+  if (!COACH_CHAT_USER) return;
+  try {
+    const data = await api(`/api/coach/messages/${COACH_CHAT_USER}`);
+    const list = data.messages || data.thread || [];
+    document.getElementById('coach-chat-log').innerHTML = list.map(m =>
+      `<div class="chat-bubble ${m.from_coach ? 'chat-bubble--me' : ''}">${esc(m.text || '')}</div>`
+    ).join('') || '<div class="chat-empty">Сообщений пока нет</div>';
+  } catch (e) { toast(e.message); }
+}
+document.getElementById('coach-chat-send')?.addEventListener('click', async () => {
+  const input = document.getElementById('coach-chat-text');
+  const text = input.value.trim();
+  if (!text || !COACH_CHAT_USER) return;
+  try {
+    await api(`/api/coach/messages/${COACH_CHAT_USER}`, 'POST', { text });
+    input.value = '';
+    await reloadCoachChat();
+  } catch (e) { toast(e.message); }
+});
+document.querySelectorAll('[data-coach-chat-close]').forEach(el =>
+  el.addEventListener('click', () => coachChatSheet.classList.remove('is-open')));
+
+async function loadCoachApplications() {
+  const box = document.getElementById('coach-apps-list');
+  if (!box) return;
+  try {
+    const data = await api('/api/coach/applications');
+    box.innerHTML = (data.applications || []).map(a => `
+      <div style="padding:8px 0;border-top:1px solid var(--border)">
+        <div style="font-weight:600">${esc(a.first_name || 'Игрок')} ${esc(a.username || '')}</div>
+        <div class="hint">${esc(a.message || '')}</div>
+        <div class="coach-actions-row">
+          <button type="button" class="btn btn--primary btn--sm" data-app-approve="${a.telegram_id}">Одобрить</button>
+          <button type="button" class="btn btn--danger btn--sm" data-app-reject="${a.telegram_id}">Отклонить</button>
+        </div>
+      </div>`).join('') || '<div class="hint">Заявок нет</div>';
+  } catch (e) { box.innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
+}
+
+async function loadCoachRegistry() {
+  const box = document.getElementById('coach-registry-list');
+  if (!box) return;
+  try {
+    const data = await api('/api/coach/coaches');
+    box.innerHTML = (data.coaches || []).map(c => `
+      <div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border)">
+        <span style="flex:1">${esc(c.first_name || 'Тренер')} ${esc(c.username || '')}</span>
+        ${c.is_owner ? '<span class="badge badge--level">Владелец</span>' : `<button type="button" class="btn btn--danger btn--sm" data-coach-remove="${c.telegram_id}">Снять</button>`}
+      </div>`).join('');
+  } catch (e) { box.innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
+}
+
+document.getElementById('coach-seg')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-coach-view]');
+  if (btn) {
+    if (btn.getAttribute('data-coach-view') === 'active') { COACH_VIEW = 'active'; loadSchedule({ background: false }); }
+    else loadCoachView(btn.getAttribute('data-coach-view'));
+  }
+});
+document.getElementById('coach-create-btn')?.addEventListener('click', () => {
+  const wrap = document.getElementById('coach-create-wrap');
+  wrap.hidden = !wrap.hidden;
+});
+document.getElementById('coach-create-form')?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  const payload = {
+    date: f.date.value,
+    time: f.time.value,
+    training_type: (f.training_type.value || '').trim() || f.kind.value,
+    capacity: Number(f.capacity.value) || 3,
+    duration_min: Number(f.duration_min.value) || 60,
+    level: f.level.value,
+    venue: f.venue.value,
+  };
+  try {
+    await api('/api/coach/trainings', 'POST', payload);
+    f.reset();
+    document.getElementById('coach-create-wrap').hidden = true;
+    toast('Тренировка создана');
+    await loadSchedule({ background: false });
+  } catch (e) { toast(e.message); }
+});
+
+document.getElementById('coach-list')?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-c-approve],[data-c-reject],[data-c-remove],[data-c-restore],[data-c-restore-training],[data-c-purge],[data-c-edit],[data-c-coauthors],[data-c-cancel],[data-c-add]');
+  if (!btn) return;
+  const pair = (btn.getAttribute('data-c-approve') || btn.getAttribute('data-c-reject')
+    || btn.getAttribute('data-c-remove') || btn.getAttribute('data-c-restore') || '').split(':');
+  try {
+    if (btn.hasAttribute('data-c-approve')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/approve`, 'POST');
+    else if (btn.hasAttribute('data-c-reject')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/reject`, 'POST');
+    else if (btn.hasAttribute('data-c-remove')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/cancel`, 'POST');
+    else if (btn.hasAttribute('data-c-restore')) await api(`/api/coach/trainings/${pair[0]}/participants/${pair[1]}/restore`, 'POST');
+    else if (btn.hasAttribute('data-c-restore-training')) await api(`/api/coach/trainings/${btn.getAttribute('data-c-restore-training')}/restore`, 'POST');
+    else if (btn.hasAttribute('data-c-purge')) await api(`/api/coach/trainings/${btn.getAttribute('data-c-purge')}/purge`, 'DELETE');
+    else if (btn.hasAttribute('data-c-edit')) {
+      const id = btn.getAttribute('data-c-edit');
+      const t = ITEMS[id];
+      const title = prompt('Название тренировки', t ? t.type : '');
+      if (!title) return;
+      await api(`/api/coach/trainings/${id}`, 'PATCH', {
+        date: t.date, time: t.time, training_type: title,
+        capacity: t.capacity, duration_min: t.duration_min, level: t.level || '',
+      });
+    } else if (btn.hasAttribute('data-c-coauthors')) {
+      const id = btn.getAttribute('data-c-coauthors');
+      const username = prompt('Telegram ID или @username соавтора');
+      if (!username) return;
+      const body = /^\d+$/.test(username) ? { telegram_id: Number(username) } : { username };
+      await api(`/api/coach/trainings/${id}/coauthors`, 'POST', body);
+    } else if (btn.hasAttribute('data-c-cancel')) {
+      const id = btn.getAttribute('data-c-cancel');
+      const reason = prompt('Причина отмены (необязательно)', '') || '';
+      await api(`/api/coach/trainings/${id}/cancel`, 'POST', { reason });
+    } else if (btn.hasAttribute('data-c-add')) {
+      const id = btn.getAttribute('data-c-add');
+      const raw = prompt('Telegram ID или @username игрока');
+      if (!raw) return;
+      const body = /^\d+$/.test(raw) ? { user_id: Number(raw) } : { username: raw };
+      await api(`/api/coach/trainings/${id}/participants`, 'POST', body);
+    }
+    toast('Готово');
+    await loadSchedule({ background: false });
+  } catch (e) { toast(e.message); }
+});
+
+coachPanelEl?.addEventListener('click', async (ev) => {
+  const noteBtn = ev.target.closest('[data-crm-note]');
+  if (noteBtn) {
+    const uid = noteBtn.getAttribute('data-crm-note');
+    const notes = prompt('Заметка об игроке (видна только тренерам)');
+    if (notes === null) return;
+    try {
+      await api(`/api/coach/players/${uid}/notes`, 'PUT', { notes });
+      toast('Заметка сохранена');
+      loadCoachPlayers(document.getElementById('coach-players-search').value.trim());
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  const chatBtn = ev.target.closest('[data-coach-chat]');
+  if (chatBtn) { openCoachChat(chatBtn.getAttribute('data-coach-chat')); return; }
+  const appApprove = ev.target.closest('[data-app-approve]');
+  const appReject = ev.target.closest('[data-app-reject]');
+  if (appApprove || appReject) {
+    const uid = (appApprove || appReject).getAttribute(appApprove ? 'data-app-approve' : 'data-app-reject');
+    try {
+      await api(`/api/coach/applications/${uid}/${appApprove ? 'approve' : 'reject'}`, 'POST');
+      toast('Готово');
+      loadCoachApplications();
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  const removeCoach = ev.target.closest('[data-coach-remove]');
+  if (removeCoach) {
+    try {
+      await api(`/api/coach/coaches/${removeCoach.getAttribute('data-coach-remove')}`, 'DELETE');
+      toast('Тренер снят');
+      loadCoachRegistry();
+    } catch (e) { toast(e.message); }
+  }
+});
+document.getElementById('coach-registry-add')?.addEventListener('click', async () => {
+  const raw = (document.getElementById('coach-registry-input').value || '').trim();
+  if (!raw) return;
+  const body = /^\d+$/.test(raw) ? { telegram_id: Number(raw) } : { username: raw };
+  try {
+    await api('/api/coach/coaches', 'POST', body);
+    document.getElementById('coach-registry-input').value = '';
+    toast('Тренер добавлен');
+    loadCoachRegistry();
+  } catch (e) { toast(e.message); }
+});
+
 // ===== Турнир занятия =====
 async function openTrainingTournament(id) {
   const btn = document.querySelector(`[data-tournament="${id}"]`);
@@ -684,27 +1493,31 @@ function openParticipants(id) {
   const t = ITEMS[id];
   if (!t) return;
   const wait = t.waitlist_count || 0;
+  const waitList = Array.isArray(t.waitlist) ? t.waitlist : [];
   participantsSub.textContent =
     `${t.participants.length} из ${t.capacity} мест` + (wait ? ` · в очереди: ${wait}` : '');
-  participantsList.innerHTML = t.participants.length
-    ? t.participants.map(p => `
-      <button type="button" class="part-row" data-profile-token="${esc(p.profile_token || '')}"
-        data-profile-name="${esc(p.first_name || '')}"
+  const rowHtml = (p, isWait) => `
+      <div class="part-row" data-profile-token="${esc(p.profile_token || '')}"
+        data-profile-name="${esc(shortName(p))}"
         data-profile-avatar="${esc(p.avatar_url || '')}"
         data-profile-emoji="${esc(p.avatar_emoji || '')}"
         data-level="${esc(p.skill_level || '')}">
         ${avatarHtml(p.first_name, p.avatar_url, false, p.avatar_emoji)}
         <span class="part-row__text">
-          <span class="part-row__name">${esc(p.first_name)}</span>
+          <span class="part-row__name">${esc(shortName(p))}</span>
           ${p.anonymous ? '<span class="part-row__meta">Анонимный профиль</span>' : ''}
+          ${isWait ? '<span class="part-row__meta">В очереди</span>' : ''}
         </span>
         ${p.is_me ? '<span class="badge badge--level">Вы</span>' : ''}
-        <svg class="part-row__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M9 18l6-6-6-6"/>
-        </svg>
-      </button>`).join('')
-    : '<div class="empty empty--inline"><div>Пока никто не записан</div></div>';
+      </div>`;
+  participantsList.innerHTML =
+    (t.participants.length
+      ? t.participants.map(p => rowHtml(p, false)).join('')
+      : '<div class="empty empty--inline"><div>Пока никто не записан</div></div>') +
+    (waitList.length
+      ? `<div class="hint" style="margin-top:12px">Очередь</div>` +
+        waitList.map(p => rowHtml(p, true)).join('')
+      : '');
   participantsSheet.classList.add('is-open');
   haptic('light');
 }
@@ -1135,6 +1948,9 @@ const profileNotifyAll = document.getElementById('profile-notify-all');
 const profileNotifyMatches = document.getElementById('profile-notify-matches');
 const profileNotifyTrainings = document.getElementById('profile-notify-trainings');
 const profileNotifyMessages = document.getElementById('profile-notify-messages');
+const profileNotifyDayBefore = document.getElementById('profile-notify-day-before');
+const profileDistrict = document.getElementById('profile-district');
+const profileTraffic = document.getElementById('profile-traffic');
 
 function syncNotificationControls() {
   if (!APP.me) return;
@@ -1144,6 +1960,9 @@ function syncNotificationControls() {
   profileNotifyMatches.checked = APP.me.notify_matches !== false;
   profileNotifyTrainings.checked = APP.me.notify_trainings !== false;
   profileNotifyMessages.checked = APP.me.notify_messages !== false;
+  profileNotifyDayBefore.checked = APP.me.notify_day_before !== false;
+  profileDistrict.value = APP.me.district || '';
+  profileTraffic.checked = APP.me.show_traffic !== false;
 }
 
 function updateProfileAboutCount() {
@@ -1252,11 +2071,30 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeProfile
 profileDisplay.addEventListener('change', updateProfilePreview);
 document.getElementById('profile-msg').addEventListener('click', () => openMsg(null));
 
+function profilePayload(overrides = {}) {
+  const me = APP.me || {};
+  return Object.assign({
+    skill_level: me.skill_level || '',
+    show_level: !!me.show_level,
+    about: me.about || '',
+    display_mode: me.display_mode || 'name',
+    show_username: !!me.show_username,
+    phone: me.phone || '',
+    notifications_enabled: me.notifications_enabled !== false,
+    notify_matches: me.notify_matches !== false,
+    notify_trainings: me.notify_trainings !== false,
+    notify_messages: me.notify_messages !== false,
+    notify_day_before: me.notify_day_before !== false,
+    district: me.district || '',
+    show_traffic: me.show_traffic !== false,
+  }, overrides);
+}
+
 document.getElementById('profile-save').addEventListener('click', async () => {
   const btn = document.getElementById('profile-save');
   btn.disabled = true;
   try {
-    const data = await api('/api/me/profile', 'PUT', {
+    const data = await api('/api/me/profile', 'PUT', profilePayload({
       skill_level: document.getElementById('profile-level').value,
       show_level: document.getElementById('profile-level-privacy').value === 'public',
       about: profileAbout.value.trim(),
@@ -1267,20 +2105,58 @@ document.getElementById('profile-save').addEventListener('click', async () => {
       notify_matches: profileNotifyMatches.checked,
       notify_trainings: profileNotifyTrainings.checked,
       notify_messages: profileNotifyMessages.checked,
-    });
+      notify_day_before: profileNotifyDayBefore.checked,
+      district: profileDistrict.value,
+      show_traffic: profileTraffic.checked,
+    }));
     APP.me = Object.assign({}, APP.me, data.profile);
     cacheClear();
     syncNotificationControls();
     paintProfile();
+    if (typeof window.paintHeaderAvatar === 'function') window.paintHeaderAvatar();
     hapticNotify('success');
     toast('Настройки сохранены');
     closeProfile();
+    loadTraffic();
   } catch (e) {
     hapticNotify('error');
     toast(e.message);
   } finally {
     btn.disabled = false;
   }
+});
+
+// ===== Заявка в тренеры (из профиля) =====
+async function loadApplyStatus() {
+  if (!APP.me || APP.me.is_coach) return;
+  try {
+    const data = await api('/api/coach/apply');
+    const section = document.getElementById('apply-section');
+    if (section) section.hidden = false;
+    const status = document.getElementById('apply-status');
+    const form = document.getElementById('apply-text');
+    const send = document.getElementById('apply-send');
+    if (data.application && data.application.status === 'pending') {
+      status.textContent = 'Заявка отправлена и ждёт рассмотрения.';
+      form.hidden = true; send.hidden = true;
+    } else if (data.application && data.application.status === 'approved') {
+      status.textContent = 'Заявка одобрена — тренерские функции доступны в «Расписании».';
+      form.hidden = true; send.hidden = true;
+    } else if (data.application && data.application.status === 'rejected') {
+      status.textContent = 'Предыдущая заявка отклонена. Можно рассказать о себе снова.';
+    } else {
+      status.textContent = 'Заявку рассматривает тренер клуба.';
+    }
+  } catch (e) { /* форма остаётся доступной */ }
+}
+document.getElementById('apply-send')?.addEventListener('click', async () => {
+  const text = (document.getElementById('apply-text').value || '').trim();
+  if (!text) { toast('Расскажите о себе'); return; }
+  try {
+    await api('/api/coach/apply', 'POST', { message: text });
+    toast('Заявка отправлена');
+    loadApplyStatus();
+  } catch (e) { toast(e.message); }
 });
 
 // Проверенные цитаты профессиональных сквош-игроков.
@@ -1329,18 +2205,40 @@ window.PAGE_REFRESH = async () => {
   await APP.refresh();
   await Promise.all([
     loadProfile(),
+    loadTraffic(),
     loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS }),
     loadTournamentHistory(),
+    loadCoachMeta(),
   ]);
   syncMsgUnread();
 };
 
 // Экран загрузки снимаем, как только отрисовано расписание: профиль и история
 // догружаются в фоне и не должны задерживать первый экран.
-Promise.allSettled([loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS })]).then(() => {
+Promise.allSettled([loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS }), loadTraffic()]).then(() => {
   hideAppLoader();
   syncMsgUnread();
   const params = new URLSearchParams(location.search);
+  const profileParam = params.get('profile');
+  if (profileParam) {
+    params.delete('profile');
+    const query = params.toString();
+    history.replaceState(history.state, '', location.pathname + (query ? '?' + query : '') + location.hash);
+    openProfile();
+    return;
+  }
+  const trainingParam = params.get('training');
+  if (trainingParam && /^[1-9]\d*$/.test(trainingParam)) {
+    params.delete('training');
+    const query = params.toString();
+    history.replaceState(history.state, '', location.pathname + (query ? '?' + query : '') + location.hash);
+    setTimeout(() => {
+      const card = document.querySelector(`[data-training-card="${trainingParam}"]`);
+      if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); card.classList.add('card--flash'); }
+      else toast('Тренировка не найдена или уже прошла');
+    }, 200);
+    return;
+  }
   // Переход из уведомления в боте сразу открывает нужный чат.
   const chat = params.get('chat');
   if (chat && /^[1-9]\d*$/.test(chat)) {
@@ -1360,6 +2258,8 @@ Promise.allSettled([loadSchedule({ timeout: INITIAL_REQUEST_TIMEOUT_MS })]).then
     setTimeout(maybeShowOnboarding, 350);
   }
 });
-Promise.allSettled([loadProfile(), loadTournamentHistory()]);
+Promise.allSettled([loadProfile(), loadTournamentHistory()]).then(() => {
+  if (APP.me && APP.me.is_coach) loadCoachMeta();
+});
 </script>
 {% endblock %}

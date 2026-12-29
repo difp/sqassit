@@ -12,7 +12,7 @@ import html
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -89,22 +89,27 @@ def _training_tournament_url(training_id: int) -> str:
 
 def _coach_training_url(training_id: int) -> str:
     """Открывает в мини-приложении конкретную тренировку тренера."""
+    return _entity_url("training", training_id)
+
+
+def _entity_url(param: str, entity_id: int) -> str:
+    """Deep link в мини-приложение (открывает карточку в «Расписании»)."""
     parts = urlsplit(_web_app_url())
     query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
-             if key != "training"]
-    query.append(("training", str(training_id)))
-    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/") + "/coach",
-                       urlencode(query), parts.fragment))
+             if key != param]
+    query.append((param, str(entity_id)))
+    path = parts.path.rstrip("/") or "/"
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), parts.fragment))
 
 
 def _chat_url(peer_id: int, *, coach: bool = False) -> str:
-    """Ссылка на открытый чат: у игрока — главная, у тренера — панель /coach."""
+    """Ссылка на открытый чат: и игрок, и тренер живут в общем «Расписании»."""
     parts = urlsplit(_web_app_url())
     query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
              if key != "chat"]
     query.append(("chat", str(peer_id)))
-    path = parts.path.rstrip("/") + ("/coach" if coach else "")
-    return urlunsplit((parts.scheme, parts.netloc, path or "/", urlencode(query), parts.fragment))
+    path = parts.path.rstrip("/") or "/"
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), parts.fragment))
 
 
 async def apply_menu_button(bot: Bot) -> None:
@@ -572,7 +577,7 @@ async def cb_apply(callback: CallbackQuery) -> None:
         # Уведомляем заявителя (best-effort).
         with contextlib.suppress(Exception):
             text = (
-                "🎉 Ваша заявка одобрена! Откройте приложение — появится вкладка «Тренер»."
+                "🎉 Ваша заявка одобрена! Откройте приложение — тренерские занятия и модерация теперь в разделе «Расписание»."
                 if action == "ok" else "Ваша заявка на тренера отклонена."
             )
             if chat.bot is not None:
@@ -697,6 +702,113 @@ async def send_training_reminder(bot: Bot, training) -> tuple[int, int]:
     return delivered, len(recipients)
 
 
+def _day_before_buttons(kind: str, entity_id: int, title: str, when_text: str):
+    label = "Открыть матч" if kind == "match" else "Открыть расписание"
+    url = _entity_url(kind if kind == "match" else "training", entity_id)
+    share_text = f"{when_text} · {title}. Есть свободные места — присоединяйся!"
+    share_url = "https://t.me/share/url?" + urlencode({"url": url, "text": share_text})
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Позвать друга", url=share_url)],
+            [InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url))],
+        ]
+    )
+
+
+def format_day_before_training(training, booked_count: int, free_spots: int) -> str:
+    start = datetime.fromtimestamp(int(training["start_at"]), tz=settings.timezone)
+    title = html.escape(str(training["training_type"] or training["title"] or "Тренировка"))
+    return (
+        f"<b>Завтра в {start.strftime('%H:%M')} — {title}</b>\n"
+        f"Вы записаны. В группе пока {booked_count} из {training['capacity']}, "
+        f"свободно ещё {free_spots} {_places_word(free_spots)}.\n"
+        "Если хотите, позовите друга — свободные места ещё есть."
+    )
+
+
+def format_day_before_match(match, booked_count: int, free_spots: int) -> str:
+    start = datetime.fromtimestamp(int(match["start_at"]), tz=settings.timezone)
+    title = html.escape(str(match["title"] or "Матч"))
+    return (
+        f"<b>Завтра в {start.strftime('%H:%M')} — {title}</b>\n"
+        f"Вы записаны. В матче пока {booked_count} из {match['max_players']}, "
+        f"свободно ещё {free_spots} {_places_word(free_spots)}.\n"
+        "Если хотите, позовите друга — свободные места ещё есть."
+    )
+
+
+def _places_word(count: int) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return "место"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "места"
+    return "мест"
+
+
+async def process_day_before_once(bot: Bot, now: int | None = None) -> int:
+    """Напоминание за день: 11:00–18:00 МСК, только занятия на завтра."""
+    now = int(now if now is not None else time.time())
+    local = datetime.fromtimestamp(now, tz=settings.timezone)
+    if local.hour < 11 or local.hour >= 18:
+        return 0
+    cutoff = int(local.replace(hour=11, minute=0, second=0, microsecond=0).timestamp())
+    tomorrow = local.date() + timedelta(days=1)
+    day_start = int(datetime(
+        tomorrow.year, tomorrow.month, tomorrow.day, tzinfo=settings.timezone
+    ).timestamp())
+    day_end = int(datetime(
+        tomorrow.year, tomorrow.month, tomorrow.day, tzinfo=settings.timezone
+    ).timestamp() + 86400)
+    sent = 0
+    for training in await db.trainings_due_for_day_before(day_start, day_end, cutoff):
+        booked = int(training["booked_count"])
+        free = int(training["capacity"]) - booked
+        text = format_day_before_training(training, booked, free)
+        start = datetime.fromtimestamp(int(training["start_at"]), tz=settings.timezone)
+        title = str(training["training_type"] or training["title"] or "Тренировка")
+        markup = _day_before_buttons(
+            "training", int(training["id"]), title, f"Завтра, {start.strftime('%H:%M')}"
+        )
+        for row in await db.day_before_recipients("training", int(training["id"])):
+            try:
+                await send_temporary_notification(
+                    bot, int(row["telegram_id"]), text,
+                    kind="day_before_training", entity_id=int(training["id"]),
+                    reply_markup=markup,
+                    delete_at=int(training["start_at"]) + 6 * 3600,
+                )
+                await db.mark_day_before_delivered(
+                    "training", int(training["id"]), int(row["telegram_id"]), now
+                )
+                sent += 1
+            except Exception:
+                logger.warning("Не доставлено напоминание за день %s", row["telegram_id"], exc_info=True)
+    for match in await db.matches_due_for_day_before(day_start, day_end, cutoff):
+        booked = int(match["booked_count"])
+        free = int(match["max_players"]) - booked
+        text = format_day_before_match(match, booked, free)
+        start = datetime.fromtimestamp(int(match["start_at"]), tz=settings.timezone)
+        title = str(match["title"] or "Матч")
+        markup = _day_before_buttons(
+            "match", int(match["id"]), title, f"Завтра, {start.strftime('%H:%M')}"
+        )
+        for row in await db.day_before_recipients("match", int(match["id"])):
+            try:
+                await send_temporary_notification(
+                    bot, int(row["telegram_id"]), text,
+                    kind="day_before_match", entity_id=int(match["id"]),
+                    reply_markup=markup,
+                    delete_at=int(match["start_at"]) + 6 * 3600,
+                )
+                await db.mark_day_before_delivered(
+                    "match", int(match["id"]), int(row["telegram_id"]), now
+                )
+                sent += 1
+            except Exception:
+                logger.warning("Не доставлено напоминание о матче %s", row["telegram_id"], exc_info=True)
+    return sent
+
+
 async def reminder_loop(bot: Bot, interval_seconds: int = 60) -> None:
     """
     Фоновый планировщик: раз в минуту проверяет, кому пора напомнить.
@@ -712,6 +824,7 @@ async def reminder_loop(bot: Bot, interval_seconds: int = 60) -> None:
                 # Недоставленные сообщения повторим на следующем тике.
                 if delivered == total:
                     await db.mark_reminder_sent(training["id"])
+            await process_day_before_once(bot, now)
         except asyncio.CancelledError:
             logger.info("Планировщик напоминаний остановлен.")
             raise

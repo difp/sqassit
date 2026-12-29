@@ -37,14 +37,20 @@ from aiogram.types import (
     WebAppInfo,
 )
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from . import bot as bot_module
 from . import database as db
-from . import tournament_summary
+from . import extra_offers, tournament_summary, traffic
 from .avatars import (
     AVATAR_URL_TTL_SECONDS,
     AvatarCache,
@@ -58,6 +64,8 @@ from .config import (
     BOOKING_CANCEL_LOCK_MINUTES,
     DEFAULT_REMINDER_OFFSET_MINUTES,
     DEFAULT_TRAINING_DURATION_MINUTES,
+    PARK_NAME,
+    TRAFFIC_DISTRICTS,
     TRAINING_LEVELS,
     settings,
 )
@@ -511,6 +519,10 @@ def serialize_training(
         "is_booked": False,
         "is_waitlisted": False,
         "is_pending": False,
+        "venue": (_row_value(row, "venue", "park") or "park"),
+        "court_number": _row_value(row, "court_number", None),
+        "source_offer_id": _row_value(row, "source_offer_id", None),
+        "cancel_reason": _row_value(row, "cancel_reason", ""),
     }
     seconds_left = row["start_at"] - int(time.time())
     data["is_past"] = seconds_left <= 0
@@ -572,10 +584,28 @@ def username_for_viewer(row: Any, *, coach_view: bool = False) -> str | None:
     return None
 
 
+def _short_name(first_name: str | None) -> str:
+    """Короткое имя для чужих глаз: «Марина Л.», для одного слова — как есть."""
+    parts = (first_name or "").split()
+    if not parts:
+        return "Игрок"
+    if len(parts) == 1:
+        return parts[0]
+    return f"{parts[0]} {parts[1][0].upper()}."
+
+
 def serialize_participant(row: aiosqlite.Row) -> dict[str, Any]:
     """Участник для «социальной сетки» — без username и telegram_id."""
     data = participant_identity(row)
     data["status"] = row["status"]
+    data["short_name"] = _short_name(data.get("first_name"))
+    return data
+
+
+def _player_participant(row: aiosqlite.Row, viewer_id: int) -> dict[str, Any]:
+    """Участник глазами игрока: имя, аватар, статус; без служебных полей."""
+    data = serialize_participant(row)
+    data["is_me"] = int(row["telegram_id"]) == int(viewer_id)
     return data
 
 
@@ -668,31 +698,57 @@ def _serialize_coach_participant(row: aiosqlite.Row) -> dict[str, Any]:
     }
 
 
+def _is_tomorrow(start_at: int, now: int | None = None) -> bool:
+    now = int(now if now is not None else time.time())
+    local_now = _local_time(now)
+    local_start = _local_time(int(start_at))
+    return local_start.date() == (local_now.date() + timedelta(days=1))
+
+
 def _training_card(
     row: aiosqlite.Row,
     participants: list[aiosqlite.Row],
     my_status: str | None,
     viewer_id: int,
     coach_row: aiosqlite.Row | None,
+    viewer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Карточка занятия для игрока (расписание и точечные ответы book/cancel)."""
     item = serialize_training(row, viewer_id=viewer_id)
     item["coach"] = serialize_coach(coach_row)
     item["tournament_started"] = bool(_row_value(row, "tournament_started", False))
     item["participants"] = [
-        {**serialize_participant(p), "is_me": p["telegram_id"] == viewer_id}
+        _player_participant(p, viewer_id)
         for p in participants
         if _row_status(p) == "booked"
     ]
-    item["waitlist_count"] = sum(
-        1 for p in participants if p["status"] == "waitlist"
-    )
+    item["waitlist"] = [
+        _player_participant(p, viewer_id)
+        for p in participants
+        if _row_status(p) == "waitlist"
+    ]
+    item["waitlist_count"] = len(item["waitlist"])
+    item["free_spots"] = max(0, int(row["capacity"]) - int(row["booked_count"] or 0))
     if my_status == "booked":
         item["is_booked"] = True
     elif my_status == "waitlist":
         item["is_waitlisted"] = True
     elif my_status == "pending":
         item["is_pending"] = True
+    notify_ok = True
+    if viewer is not None:
+        notify_ok = bool(
+            viewer.get("notifications_enabled", 1)
+            and viewer.get("notify_trainings", 1)
+            and viewer.get("notify_day_before", 1)
+        )
+    item["can_invite"] = bool(
+        item["is_booked"]
+        and notify_ok
+        and int(row["capacity"]) >= 3
+        and int(item["free_spots"]) >= 1
+        and _is_tomorrow(int(row["start_at"]))
+    )
     return item
 
 
@@ -704,14 +760,25 @@ async def _single_training_card(training_id: int, viewer_id: int) -> dict[str, A
     booking = await db.get_booking(training_id, viewer_id)
     creator = row["created_by"]
     coach_row = await db.get_user(creator) if creator is not None else None
+    viewer_row = await db.get_user(viewer_id)
     my_status = booking["status"] if booking is not None else None
-    return _training_card(
+    card = _training_card(
         row,
         participants_by_training.get(training_id, []),
         my_status,
         viewer_id,
         coach_row,
+        dict(viewer_row) if viewer_row is not None else None,
     )
+    extra = await build_extra_view(
+        row,
+        await db.get_participants_full(training_id),
+        int(time.time()),
+        viewer_id=viewer_id,
+    )
+    if extra:
+        card["extra"] = extra
+    return card
 
 
 def _coach_training_item(
@@ -746,7 +813,239 @@ async def _coach_training_snapshot(
     coauthor_ids = await db.list_coauthor_event_ids(
         "training", coach_id, [training_id]
     )
-    return _coach_training_item(row, coach_id, participants, coauthor_ids)
+    item = _coach_training_item(row, coach_id, participants, coauthor_ids)
+    extra = await build_extra_view(
+        row, participants, int(time.time()),
+        viewer_id=coach_id, coach_view=True,
+    )
+    if extra:
+        item["extra"] = extra
+    return item
+
+
+def _waitlist_rows(participants: list[aiosqlite.Row]) -> list[aiosqlite.Row]:
+    return sorted(
+        (p for p in participants if _row_status(p) == "waitlist"),
+        key=lambda p: (
+            int(_row_value(p, "position", 0) or 0),
+            int(_row_value(p, "created_at", 0) or 0),
+            int(p["telegram_id"]),
+        ),
+    )
+
+
+def _invite_public(
+    row: aiosqlite.Row | dict[str, Any], viewer_id: int
+) -> dict[str, Any]:
+    ident = participant_identity(cast(aiosqlite.Row, row))
+    user_id = int(_row_value(row, "user_id", row["telegram_id"]))
+    return {
+        "first_name": ident["first_name"],
+        "short_name": _short_name(ident["first_name"]),
+        "avatar_url": ident["avatar_url"],
+        "avatar_emoji": ident["avatar_emoji"],
+        "anonymous": ident["anonymous"],
+        "is_me": user_id == viewer_id,
+        "queue_position": int(_row_value(row, "queue_position", 0) or 0),
+        "response": str(_row_value(row, "response", "pending")),
+    }
+
+
+def _offer_public(
+    offer: aiosqlite.Row,
+    invites: list[aiosqlite.Row],
+    participants: list[aiosqlite.Row],
+    training: aiosqlite.Row,
+    *,
+    viewer_id: int,
+    coach_view: bool,
+) -> dict[str, Any]:
+    """Карточка предложения без цены корта и без контактов игроков."""
+    try:
+        free_courts = json.loads(offer["park_free_courts"] or "[]")
+        if not isinstance(free_courts, list):
+            free_courts = []
+    except (TypeError, ValueError):
+        free_courts = []
+    invite_ids = {int(r["user_id"]) for r in invites}
+    remaining = [
+        {
+            "first_name": participant_identity(p)["first_name"],
+            "short_name": _short_name(participant_identity(p)["first_name"]),
+        }
+        for p in _waitlist_rows(participants)
+        if int(p["telegram_id"]) not in invite_ids
+    ]
+    my_invite = next(
+        (r for r in invites if int(r["user_id"]) == int(viewer_id)), None
+    )
+    partner_invite = next(
+        (r for r in invites if int(r["user_id"]) != int(viewer_id)), None
+    )
+    status = str(offer["status"])
+    active = status in {"collecting", "pending_coach"}
+    court_available = bool(free_courts) or status in {"pending_coach", "created"}
+    result: dict[str, Any] = {
+        "id": offer["id"],
+        "training_id": offer["source_training_id"],
+        "status": status,
+        "direction": offer["direction"],
+        "direction_label": "на час позже" if offer["direction"] == "later" else "на час раньше",
+        "start_at": offer["candidate_start_at"],
+        "time": _local_time(int(offer["candidate_start_at"])).strftime("%H:%M"),
+        "date": _local_time(int(offer["candidate_start_at"])).strftime("%Y-%m-%d"),
+        "duration_min": int(offer["duration_min"]),
+        "capacity": int(offer["capacity"]),
+        "level": training["level"] or "",
+        "training_type": training["training_type"] or training["title"],
+        "players_deadline_at": int(offer["players_deadline_at"]),
+        "park_cutoff_at": int(offer["park_cutoff_at"]),
+        "coach_deadline_at": int(offer["park_cutoff_at"]),
+        "court_available": court_available,
+        "sqassit_free": True,
+        "park_name": PARK_NAME,
+        "invited": [_invite_public(r, viewer_id) for r in invites],
+        "remaining_waitlist": remaining,
+        "my_response": str(my_invite["response"]) if my_invite is not None else None,
+        "partner_response": (
+            str(partner_invite["response"]) if partner_invite is not None else None
+        ),
+        "created_training_id": offer["created_training_id"],
+        "booked_court": offer["booked_court"],
+        "cancel_reason": offer["cancel_reason"] or "",
+        "dismissed": bool(
+            my_invite is not None and _row_value(my_invite, "dismissed_at", None)
+        ),
+        "active": active,
+    }
+    if coach_view:
+        result["free_courts"] = [int(c) for c in free_courts if isinstance(c, int)]
+        result["park_url"] = settings.park_base_url.rstrip("/") + "/timetable"
+    return result
+
+
+def _candidate_public(
+    training: aiosqlite.Row,
+    candidate: dict[str, Any],
+    participants: list[aiosqlite.Row],
+    *,
+    viewer_id: int,
+    coach_view: bool,
+) -> dict[str, Any]:
+    waitlist = _waitlist_rows(participants)
+    invited_rows = waitlist[:2]
+    rest = waitlist[2:]
+    data: dict[str, Any] = {
+        "training_id": training["id"],
+        "direction": candidate["direction"],
+        "direction_label": candidate["direction_label"],
+        "start_at": candidate["start_at"],
+        "time": candidate["time"],
+        "date": _local_time(int(candidate["start_at"])).strftime("%Y-%m-%d"),
+        "duration_min": 60,
+        "capacity": 3,
+        "level": training["level"] or "",
+        "training_type": training["training_type"] or training["title"],
+        "players_deadline_at": candidate["players_deadline_at"],
+        "park_cutoff_at": candidate["park_cutoff_at"],
+        "coach_deadline_at": candidate["park_cutoff_at"],
+        "court_available": True,
+        "sqassit_free": True,
+        "park_name": PARK_NAME,
+        "invited": [
+            {
+                **_invite_public(
+                    {**dict(p), "queue_position": _row_value(p, "position", 0) or 0,
+                     "response": "pending", "user_id": p["telegram_id"]},
+                    viewer_id,
+                )
+            }
+            for p in invited_rows
+        ],
+        "remaining_waitlist": [
+            {
+                "first_name": participant_identity(p)["first_name"],
+                "short_name": _short_name(participant_identity(p)["first_name"]),
+            }
+            for p in rest
+        ],
+    }
+    if coach_view:
+        data["free_courts"] = list(candidate.get("free_courts") or [])
+        data["park_url"] = settings.park_base_url.rstrip("/") + "/timetable"
+    return data
+
+
+async def build_extra_view(
+    training: aiosqlite.Row,
+    participants: list[aiosqlite.Row],
+    now: int,
+    *,
+    viewer_id: int,
+    coach_view: bool = False,
+) -> dict[str, Any] | None:
+    """Блок дополнительной тренировки для карточки занятия."""
+    training_id = int(training["id"])
+    latest = await db.get_latest_extra_offer(training_id)
+    active_offer = (
+        latest
+        if latest is not None
+        and str(latest["status"]) in {"collecting", "pending_coach"}
+        else None
+    )
+    latest_invites = (
+        await db.list_extra_invites(int(latest["id"])) if latest is not None else []
+    )
+    invited_ids = {int(r["user_id"]) for r in latest_invites}
+    if not coach_view and active_offer is not None and int(viewer_id) not in invited_ids:
+        return None
+    visible_latest = None
+    if latest is not None and (
+        active_offer is not None
+        or (
+            (
+                str(latest["status"]) == "created"
+                or int(latest["updated_at"]) >= now - 7 * 86400
+            )
+            and (coach_view or int(viewer_id) in invited_ids)
+        )
+    ):
+        visible_latest = latest
+    base_ok = extra_offers.base_conditions_ok(training, participants, now)
+    waitlist = _waitlist_rows(participants)
+    candidate = None
+    if base_ok and active_offer is None:
+        invited_candidate_ids = {int(p["telegram_id"]) for p in waitlist[:2]}
+        if coach_view or int(viewer_id) in invited_candidate_ids:
+            candidate = await extra_offers.find_candidate(training, participants, now)
+    if visible_latest is None and candidate is None:
+        return None
+    result: dict[str, Any] = {
+        "available": bool(active_offer is not None or candidate is not None),
+        "training_id": training_id,
+        "level": training["level"] or "",
+        "training_type": training["training_type"] or training["title"],
+        "offer": None,
+        "candidate": None,
+    }
+    if visible_latest is not None:
+        result["offer"] = _offer_public(
+            visible_latest,
+            latest_invites,
+            participants,
+            training,
+            viewer_id=viewer_id,
+            coach_view=coach_view,
+        )
+    if candidate is not None:
+        result["candidate"] = _candidate_public(
+            training,
+            candidate,
+            participants,
+            viewer_id=viewer_id,
+            coach_view=coach_view,
+        )
+    return result
 
 
 async def _match_snapshot(match_id: int, viewer_id: int) -> dict[str, Any]:
@@ -881,6 +1180,7 @@ class TrainingIn(BaseModel):
     level: str = Field(default="", max_length=60)
     reminder_enabled: bool = True
     reminder_offset_min: int = Field(default=DEFAULT_REMINDER_OFFSET_MINUTES, ge=0, le=2880)
+    venue: Literal["park", "avaks"] = "park"
     force: bool = False  # подтверждение при возможном дубле
 
 
@@ -903,6 +1203,7 @@ class TrainingEditIn(BaseModel):
     level: str | None = Field(default=None, max_length=60)
     reminder_enabled: bool | None = None
     reminder_offset_min: int | None = Field(default=None, ge=0, le=2880)
+    venue: Literal["park", "avaks"] | None = None
 
 
 class TrainingBatchIn(BaseModel):
@@ -932,6 +1233,7 @@ class NotificationsIn(BaseModel):
     notify_matches: bool | None = None
     notify_trainings: bool | None = None
     notify_messages: bool | None = None
+    notify_day_before: bool | None = None
 
 
 class FeedbackIn(BaseModel):
@@ -955,6 +1257,23 @@ class PlayerProfileIn(BaseModel):
     notify_matches: bool | None = None
     notify_trainings: bool | None = None
     notify_messages: bool | None = None
+    notify_day_before: bool | None = None
+    district: str | None = None
+    show_traffic: bool | None = None
+
+
+class CancelIn(BaseModel):
+    reason: str = Field(default="", max_length=300)
+
+
+class ExtraRespondIn(BaseModel):
+    response: Literal["ready", "declined", "decline", "pending"]
+
+
+class ExtraConfirmIn(BaseModel):
+    court_number: int
+    court_booked: bool = False
+    park_rental_id: str | None = Field(default=None, max_length=120)
 
 
 class CoachIn(BaseModel):
@@ -1021,6 +1340,33 @@ async def _can_manage_match(match: aiosqlite.Row, user_id: int) -> bool:
     )
 
 
+async def _log_moderation(
+    training_id: int,
+    actor_id: int,
+    action: str,
+    *,
+    reason: str = "",
+    before: Any = None,
+    after: Any = None,
+) -> None:
+    """Пишет действие тренера; актор всегда берётся из сессии."""
+    await db.log_training_moderation(
+        training_id, actor_id, action, reason=reason, before=before, after=after
+    )
+
+
+def _training_brief_state(training: Any) -> dict[str, Any]:
+    keys = (
+        "title", "training_type", "start_at", "duration_min", "capacity",
+        "level", "reminder_enabled", "reminder_offset_min", "deleted_at",
+        "deleted_by", "cancel_reason", "venue", "court_number",
+    )
+    state: dict[str, Any] = {}
+    for key in keys:
+        state[key] = _row_value(training, key, None)
+    return state
+
+
 async def _resolve_user_id(payload: CoachIn | CoauthorIn) -> int | None:
     if payload.telegram_id is not None:
         return payload.telegram_id
@@ -1049,6 +1395,18 @@ def _parse_local_epoch(date_str: str, time_str: str) -> int:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Некорректные дата/время.") from exc
     return int(local.replace(tzinfo=settings.timezone).timestamp())
+
+
+async def _extra_expiry_loop(interval_seconds: int = 60) -> None:
+    """Истекает просроченные предложения дополнительной тренировки."""
+    while True:
+        try:
+            await extra_offers.expire_offers(int(time.time()))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Ошибка в планировщике доп. тренировок")
+        await asyncio.sleep(interval_seconds)
 
 
 # --------------------------------------------------------------------------- #
@@ -1102,6 +1460,9 @@ async def lifespan(app: FastAPI):
     # 6. Фоновые планировщики напоминаний и уведомлений.
     tasks.append(asyncio.create_task(bot_module.reminder_loop(tg_bot)))
     tasks.append(asyncio.create_task(_training_notifications_loop()))
+    tasks.append(asyncio.create_task(_extra_expiry_loop()))
+    if settings.yandex_maps_api_key:
+        tasks.append(asyncio.create_task(traffic.traffic_loop()))
 
     try:
         yield
@@ -1210,9 +1571,10 @@ async def page_player(request: Request):
     return _html_page_response(request, "index.html")
 
 
-@app.get("/coach", response_class=HTMLResponse)
+@app.get("/coach")
 async def page_coach(request: Request):
-    return _html_page_response(request, "coach.html")
+    """Бывшая отдельная тренерская страница: теперь всё в «Расписании»."""
+    return RedirectResponse(url="/", status_code=302)
 
 
 @app.get("/tabs")
@@ -1340,6 +1702,9 @@ async def api_me(user: Annotated[dict, Depends(current_user)]):
             "notify_matches": bool(user["notify_matches"]),
             "notify_trainings": bool(user["notify_trainings"]),
             "notify_messages": bool(user["notify_messages"]),
+            "notify_day_before": bool(user.get("notify_day_before", 1)),
+            "district": user.get("district") or "",
+            "show_traffic": bool(user.get("show_traffic", 1)),
             # В обычном режиме используем тот же публичный токен, что и в
             # карточках: браузер не скачивает свою аватарку дважды. В режиме
             # «животное» публичная ссылка скрыта, поэтому нужен real-токен.
@@ -1356,6 +1721,23 @@ async def api_me(user: Annotated[dict, Depends(current_user)]):
             "show_level": bool(user["show_level"]),
             "animal": animal_identity(user["telegram_id"]),
         },
+    }
+
+
+@app.get("/api/traffic")
+async def api_traffic(user: Annotated[dict, Depends(current_user)]):
+    """Текущая сводка пробок из кэша; без свежих данных — available=false."""
+    payload = await traffic.get_traffic_payload()
+    district = str(user.get("district") or "")
+    return {
+        "ok": True,
+        "available": bool(payload),
+        "show_traffic": bool(user.get("show_traffic", 1)),
+        "district": district,
+        "district_title": next(
+            (d["title"] for d in TRAFFIC_DISTRICTS if d["id"] == district), ""
+        ),
+        "traffic": payload,
     }
 
 
@@ -1402,6 +1784,12 @@ async def api_set_player_profile(
         phone = None
         if payload.phone is not None:
             phone = normalize_phone(payload.phone) if payload.phone.strip() else ""
+        district = None
+        if payload.district is not None:
+            district = payload.district.strip()
+            allowed_districts = {""} | {str(d["id"]) for d in TRAFFIC_DISTRICTS}
+            if district not in allowed_districts:
+                return error_json("Выберите район из списка", 422)
         await db.set_player_profile(
             user["telegram_id"],
             about=sanitize_bio(payload.about),
@@ -1414,6 +1802,9 @@ async def api_set_player_profile(
             notify_matches=payload.notify_matches,
             notify_trainings=payload.notify_trainings,
             notify_messages=payload.notify_messages,
+            notify_day_before=payload.notify_day_before,
+            district=district,
+            show_traffic=payload.show_traffic,
         )
         updated = await db.get_user(user["telegram_id"])
         if updated is None:
@@ -1431,6 +1822,9 @@ async def api_set_player_profile(
                 "notify_matches": bool(updated["notify_matches"]),
                 "notify_trainings": bool(updated["notify_trainings"]),
                 "notify_messages": bool(updated["notify_messages"]),
+                "notify_day_before": bool(updated["notify_day_before"]),
+                "district": updated["district"] or "",
+                "show_traffic": bool(updated["show_traffic"]),
                 "animal": animal_identity(user["telegram_id"]),
             },
         }
@@ -1454,6 +1848,7 @@ async def api_set_notifications(
         matches=payload.notify_matches,
         trainings=payload.notify_trainings,
         messages=payload.notify_messages,
+        day_before=payload.notify_day_before,
     )
     updated = await db.get_user(user["telegram_id"])
     if updated is None:
@@ -1464,6 +1859,7 @@ async def api_set_notifications(
         "notify_matches": bool(updated["notify_matches"]),
         "notify_trainings": bool(updated["notify_trainings"]),
         "notify_messages": bool(updated["notify_messages"]),
+        "notify_day_before": bool(updated["notify_day_before"]),
     }
 
 
@@ -1477,7 +1873,7 @@ async def api_feedback(
     text = payload.text.strip()
     if len(text) < 3:
         return error_json("Опишите проблему или предложение чуть подробнее.", 422)
-    page = payload.page if payload.page in {"Расписание", "Тренировки", "Матч", "Тренер"} else "Приложение"
+    page = payload.page if payload.page in {"Расписание", "Тренировки", "Матч", "Профиль"} else "Приложение"
     try:
         await db.add_feedback(user["telegram_id"], payload.kind, text, page)
         _spawn(_notify_feedback(user, payload.kind, text, page))
@@ -1502,6 +1898,9 @@ async def api_export_me(user: Annotated[dict, Depends(current_user)]):
             "notify_matches": bool(user["notify_matches"]),
             "notify_trainings": bool(user["notify_trainings"]),
             "notify_messages": bool(user["notify_messages"]),
+            "notify_day_before": bool(user.get("notify_day_before", 1)),
+            "district": user.get("district") or "",
+            "show_traffic": bool(user.get("show_traffic", 1)),
             "notes": user["notes"],
             "about": user["about"] or "",
             "display_mode": user["display_mode"] or "name",
@@ -1590,29 +1989,61 @@ async def api_trainings(
         if days
         else None
     )
+    viewer_id = int(user["telegram_id"])
+    if user.get("is_coach"):
+        rows = await db.list_active_trainings(now, viewer_id)
+        if until is not None:
+            rows = [r for r in rows if int(r["start_at"]) <= until]
+        training_ids = [row["id"] for row in rows]
+        participants_by_training = await db.get_participants_full_for_trainings(
+            training_ids
+        )
+        coauthor_ids = await db.list_coauthor_event_ids(
+            "training", viewer_id, training_ids
+        )
+        result = []
+        for row in rows:
+            participants = participants_by_training.get(row["id"], [])
+            item = _coach_training_item(
+                row, viewer_id, participants, coauthor_ids
+            )
+            extra = await build_extra_view(
+                row, participants, now, viewer_id=viewer_id, coach_view=True
+            )
+            if extra:
+                item["extra"] = extra
+            result.append(item)
+        return {"ok": True, "trainings": result, "mode": "coach"}
+
     rows = await db.list_upcoming_trainings(now, until)
-
     training_ids = [row["id"] for row in rows]
-    participants_by_training = await db.get_participants_for_trainings(training_ids)
-    my_bookings = await db.get_bookings_for_user(user["telegram_id"], training_ids)
+    participants_by_training = await db.get_participants_full_for_trainings(
+        training_ids
+    )
+    my_bookings = await db.get_bookings_for_user(viewer_id, training_ids)
 
-    # У каждого занятия свой тренер — берём по создателю (created_by)
-    # одним запросом на всех, без N+1.
     creator_ids = sorted(
         {int(row["created_by"]) for row in rows if row["created_by"] is not None}
     )
     coach_rows = await db.get_users_by_ids(creator_ids)
-    result = [
-        _training_card(
+    result = []
+    for row in rows:
+        participants = participants_by_training.get(row["id"], [])
+        card = _training_card(
             row,
-            participants_by_training.get(row["id"], []),
+            participants,
             my_bookings.get(row["id"]),
-            user["telegram_id"],
+            viewer_id,
             coach_rows.get(row["created_by"]),
+            user,
         )
-        for row in rows
-    ]
-    return {"ok": True, "trainings": result}
+        extra = await build_extra_view(
+            row, participants, now, viewer_id=viewer_id, coach_view=False
+        )
+        if extra:
+            card["extra"] = extra
+        result.append(card)
+    return {"ok": True, "trainings": result, "mode": "player"}
 
 
 @app.get("/api/me/tournaments")
@@ -2157,21 +2588,46 @@ async def api_coach_trainings(coach: Annotated[dict, Depends(require_coach)]):
     coauthor_ids = await db.list_coauthor_event_ids(
         "training", coach["telegram_id"], training_ids
     )
-    trainings = [
-        _coach_training_item(
-            r,
-            coach["telegram_id"],
-            participants_by_training.get(r["id"], []),
-            coauthor_ids,
+    now = int(time.time())
+    trainings = []
+    for r in rows:
+        participants = participants_by_training.get(r["id"], [])
+        item = _coach_training_item(
+            r, coach["telegram_id"], participants, coauthor_ids
         )
-        for r in rows
-    ]
+        extra = await build_extra_view(
+            r, participants, now,
+            viewer_id=coach["telegram_id"], coach_view=True,
+        )
+        if extra:
+            item["extra"] = extra
+        trainings.append(item)
     return {"ok": True, "trainings": trainings}
+
+
+@app.get("/api/coach/trainings/{training_id}")
+async def api_coach_training(
+    training_id: int, coach: Annotated[dict, Depends(require_coach)]
+):
+    """Одно своё занятие; чужое не раскрываем (404)."""
+    training = await db.get_training(training_id)
+    if (
+        training is None
+        or training["deleted_at"]
+        or not await _can_manage_training(training, coach["telegram_id"])
+    ):
+        return error_json("Тренировка не найдена", 404)
+    return {
+        "ok": True,
+        "training": await _coach_training_snapshot(
+            training_id, coach["telegram_id"]
+        ),
+    }
 
 
 @app.get("/api/coach/pending")
 async def api_coach_pending(coach: Annotated[dict, Depends(require_coach)]):
-    """Счётчик заявок на занятия — для точки на вкладке «Тренер»."""
+    """Счётчик заявок на занятия — для точки на панели тренера."""
     pending = await db.count_pending_for_coach(coach["telegram_id"], int(time.time()))
     return {"ok": True, "pending_count": pending}
 
@@ -2245,6 +2701,7 @@ async def api_create_training(payload: TrainingIn, coach: Annotated[dict, Depend
             reminder_enabled=payload.reminder_enabled,
             created_by=coach["telegram_id"],
             level=level,
+            venue=payload.venue,
         )
         return {"ok": True, "id": training_id}
     except HTTPException:
@@ -2321,6 +2778,14 @@ async def api_edit_training(
         return error_json("Тренировка не найдена", 404)
     updated = await db.get_training(training_id)
     if updated is not None:
+        await db.cancel_active_extra_offers(training_id, "source_changed")
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "edit",
+            before=_training_brief_state(training),
+            after=_training_brief_state(updated),
+        )
         # Длительность тоже меняет «когда» в уведомлениях и статусных карточках.
         _spawn(_notify_training_changed(updated, changed_time or changed_duration))
         if (
@@ -2435,21 +2900,30 @@ async def api_create_training_batch(
         return error_json("Внутренняя ошибка сервера", 500)
 
 
-@app.delete("/api/coach/trainings/{training_id}")
-async def api_delete_training(training_id: int, coach: Annotated[dict, Depends(require_coach)]):
-    """
-    Человеческий фактор №2: мягкое удаление. Тренировка и все записи
-    сохраняются в корзине и могут быть восстановлены одной кнопкой.
-    """
+async def _cancel_training_impl(
+    training_id: int, coach: dict[str, Any], reason: str = ""
+) -> JSONResponse | dict[str, Any]:
     try:
         training = await db.get_training(training_id)
         if (
             training is None
             or training["deleted_at"]
-            or training["created_by"] != coach["telegram_id"]
+            or not await _can_manage_training(training, coach["telegram_id"])
         ):
             return error_json("Тренировка не найдена", 404)
-        await db.soft_delete_training(training_id, coach["telegram_id"])
+        await db.soft_delete_training(
+            training_id, coach["telegram_id"], (reason or "").strip()[:300]
+        )
+        await db.cancel_active_extra_offers(training_id, "source_changed")
+        updated = await db.get_training(training_id)
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "cancel",
+            reason=(reason or "").strip()[:300],
+            before=_training_brief_state(training),
+            after=_training_brief_state(updated) if updated is not None else {},
+        )
         _spawn(_notify_training_deleted(training))
         return {"ok": True, "restorable": True}
     except Exception:
@@ -2457,18 +2931,50 @@ async def api_delete_training(training_id: int, coach: Annotated[dict, Depends(r
         return error_json("Внутренняя ошибка сервера", 500)
 
 
+@app.delete("/api/coach/trainings/{training_id}")
+async def api_delete_training(training_id: int, coach: Annotated[dict, Depends(require_coach)]):
+    """Мягкое удаление (совместимость со старыми клиентами)."""
+    return await _cancel_training_impl(training_id, coach)
+
+
+@app.post("/api/coach/trainings/{training_id}/cancel")
+async def api_cancel_training(
+    training_id: int,
+    coach: Annotated[dict, Depends(require_coach)],
+    payload: CancelIn | None = None,
+):
+    """Мягко отменить занятие; причина необязательна и пишется в журнал."""
+    reason = payload.reason if payload is not None else ""
+    return await _cancel_training_impl(training_id, coach, reason)
+
+
 @app.post("/api/coach/trainings/{training_id}/restore")
 async def api_restore_training(training_id: int, coach: Annotated[dict, Depends(require_coach)]):
-    """Восстановление тренировки из корзины."""
+    """Восстановление тренировки из корзины (только будущей)."""
     try:
         training = await db.get_training(training_id)
         if (
             training is None
             or not training["deleted_at"]
-            or training["created_by"] != coach["telegram_id"]
+            or not await _can_manage_training(training, coach["telegram_id"])
         ):
             return error_json("Тренировка не найдена в корзине", 404)
+        if int(training["start_at"]) <= int(time.time()):
+            return error_json("Нельзя восстановить прошедшую тренировку", 400)
+        duplicate = await db.find_duplicate_training(
+            int(training["start_at"]), training["training_type"], training["created_by"]
+        )
+        if duplicate is not None and int(duplicate["id"]) != int(training_id):
+            return error_json("Такая тренировка уже есть в расписании.", 409)
         await db.restore_training(training_id)
+        updated = await db.get_training(training_id)
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "restore",
+            before=_training_brief_state(training),
+            after=_training_brief_state(updated) if updated is not None else {},
+        )
         _spawn(_notify_training_restored(training))
         return {"ok": True}
     except Exception:
@@ -2478,12 +2984,24 @@ async def api_restore_training(training_id: int, coach: Annotated[dict, Depends(
 
 @app.delete("/api/coach/trainings/{training_id}/purge")
 async def api_purge_training(training_id: int, coach: Annotated[dict, Depends(require_coach)]):
-    """Безвозвратное удаление — доступно только из корзины."""
+    """Безвозвратное удаление — только автор или владелец, только из корзины."""
     try:
         training = await db.get_training(training_id)
-        if (training is None or not training["deleted_at"]
-                or training["created_by"] != coach["telegram_id"]):
+        if (
+            training is None
+            or not training["deleted_at"]
+            or (
+                training["created_by"] != coach["telegram_id"]
+                and not coach.get("is_owner")
+            )
+        ):
             return error_json("В корзине такой тренировки нет", 404)
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "purge",
+            before=_training_brief_state(training),
+        )
         await db.purge_training(training_id)
         return {"ok": True}
     except Exception:
@@ -2493,10 +3011,14 @@ async def api_purge_training(training_id: int, coach: Annotated[dict, Depends(re
 
 @app.get("/api/coach/trainings/{training_id}/participants")
 async def api_coach_participants(training_id: int, coach: Annotated[dict, Depends(require_coach)]):
-    """Участники занятия — доступно любому тренеру (клубный просмотр, только чтение)."""
+    """Участники своего занятия; чужое занятие не раскрываем (404)."""
     try:
         training = await db.get_training(training_id)
-        if training is None or training["deleted_at"]:
+        if (
+            training is None
+            or training["deleted_at"]
+            or not await _can_manage_training(training, coach["telegram_id"])
+        ):
             return error_json("Тренировка не найдена", 404)
         rows = await db.get_participants_full(training_id)
         return {
@@ -2550,6 +3072,13 @@ async def api_coach_add_participant(
         )
         for moved_user in moved:
             _spawn(_notify_training_event(training, moved_user, "waitlist"))
+        await db.cancel_active_extra_offers(training_id, "source_changed")
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "add",
+            after={"user_id": payload.user_id, "status": status},
+        )
         _spawn(
             _notify_training_event(
                 training, payload.user_id, status, actor_id=coach["telegram_id"]
@@ -2581,12 +3110,25 @@ async def api_coach_approve_participant(
             or not await _can_manage_training(training, coach["telegram_id"])
         ):
             return error_json("Тренировка не найдена", 404)
+        booking = await db.get_booking(training_id, user_id)
+        if booking is None:
+            return error_json("Заявка не найдена", 404)
+        if booking["status"] != "pending":
+            return error_json("Заявка уже рассмотрена", 409)
         moved: list[int] = []
         status = await db.approve_booking(training_id, user_id, moved_to_waitlist=moved)
         for moved_user in moved:
             _spawn(_notify_training_event(training, moved_user, "waitlist"))
         if not status:
             return error_json("Заявка не найдена", 404)
+        await db.cancel_active_extra_offers(training_id, "source_changed")
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "approve",
+            before={"user_id": user_id, "status": "pending"},
+            after={"user_id": user_id, "status": status},
+        )
         _spawn(
             _notify_training_event(
                 training,
@@ -2621,9 +3163,21 @@ async def api_coach_reject_participant(
         ):
             return error_json("Тренировка не найдена", 404)
         booking = await db.get_booking(training_id, user_id)
+        if booking is None:
+            return error_json("Заявка не найдена", 404)
+        if booking["status"] != "pending":
+            return error_json("Заявка уже рассмотрена", 409)
         advanced: list[int] = []
         if not await db.reject_booking(training_id, user_id, advanced=advanced):
             return error_json("Заявка не найдена", 404)
+        await db.cancel_active_extra_offers(training_id, "source_changed")
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "reject",
+            before={"user_id": user_id, "status": "pending"},
+            after={"user_id": user_id, "status": "rejected"},
+        )
         _spawn(
             _notify_training_event(
                 training,
@@ -2657,7 +3211,7 @@ async def api_coach_cancel_participant(
         if (
             training is None
             or training["deleted_at"]
-            or training["created_by"] != coach["telegram_id"]
+            or not await _can_manage_training(training, coach["telegram_id"])
         ):
             return error_json("Тренировка не найдена", 404)
         booking = await db.get_booking(training_id, user_id)
@@ -2665,6 +3219,14 @@ async def api_coach_cancel_participant(
             return error_json("Записи не существует", 404)
         moved: list[int] = []
         promoted = await db.cancel_booking(training_id, user_id, moved_to_waitlist=moved)
+        await db.cancel_active_extra_offers(training_id, "source_changed")
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "remove",
+            before={"user_id": user_id, "status": booking["status"]},
+            after={"user_id": user_id, "status": "cancelled", "promoted": promoted or None},
+        )
         for moved_user in moved:
             _spawn(_notify_training_event(training, moved_user, "waitlist"))
         _spawn(
@@ -2698,7 +3260,7 @@ async def api_coach_restore_participant(
         if (
             training is None
             or training["deleted_at"]
-            or training["created_by"] != coach["telegram_id"]
+            or not await _can_manage_training(training, coach["telegram_id"])
         ):
             return error_json("Тренировка не найдена", 404)
         if await db.get_user(user_id) is None:
@@ -2708,6 +3270,14 @@ async def api_coach_restore_participant(
             return error_json("Можно вернуть только снятого игрока", 400)
         moved: list[int] = []
         status = await db.restore_booking(training_id, user_id, training["capacity"], moved_to_waitlist=moved)
+        await db.cancel_active_extra_offers(training_id, "source_changed")
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "restore_participant",
+            before={"user_id": user_id, "status": "cancelled"},
+            after={"user_id": user_id, "status": status},
+        )
         for moved_user in moved:
             _spawn(_notify_training_event(training, moved_user, "waitlist"))
         _spawn(
@@ -2738,11 +3308,24 @@ async def api_update_reminder(
         if (
             training is None
             or training["deleted_at"]
-            or training["created_by"] != coach["telegram_id"]
+            or not await _can_manage_training(training, coach["telegram_id"])
         ):
             return error_json("Тренировка не найдена", 404)
         await db.update_reminder_settings(
             training_id, enabled=payload.enabled, offset_min=payload.offset_min
+        )
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "reminder",
+            before={
+                "enabled": bool(training["reminder_enabled"]),
+                "offset_min": int(training["reminder_offset_min"]),
+            },
+            after={
+                "enabled": bool(payload.enabled),
+                "offset_min": int(payload.offset_min),
+            },
         )
         return {"ok": True}
     except Exception:
@@ -2804,6 +3387,390 @@ async def api_set_notes(
 # --------------------------------------------------------------------------- #
 # API: уровни и публичный профиль тренера
 # --------------------------------------------------------------------------- #
+
+# --------------------------------------------------------------------------- #
+# API: дополнительная тренировка из очереди
+# --------------------------------------------------------------------------- #
+
+async def _extra_view_for(
+    training_id: int, viewer_id: int, *, coach_view: bool = False
+) -> dict[str, Any] | None:
+    training = await db.get_training(training_id)
+    if training is None or training["deleted_at"]:
+        return None
+    participants = await db.get_participants_full(training_id)
+    return await build_extra_view(
+        training,
+        participants,
+        int(time.time()),
+        viewer_id=viewer_id,
+        coach_view=coach_view,
+    )
+
+
+async def _notify_extra_invites(offer_id: int, text: str) -> None:
+    """Личное уведомление приглашённых игроков (best effort)."""
+    try:
+        offer = await db.get_extra_offer(offer_id)
+        if offer is None:
+            return
+        invites = await db.list_extra_invites(offer_id)
+        for invite in invites:
+            if invite["dismissed_at"]:
+                continue
+            await _send_user_message(int(invite["user_id"]), text)
+    except Exception:
+        logger.info("Не удалось уведомить приглашённых доп. тренировки", exc_info=True)
+
+
+def _extra_offer_text(offer: aiosqlite.Row, *, title: str = "") -> str:
+    start = _local_time(int(offer["candidate_start_at"]))
+    direction = "на час позже" if offer["direction"] == "later" else "на час раньше"
+    name = html.escape(title or "Дополнительная тренировка")
+    return (
+        f"🏸 <b>{name}</b>\n"
+        f"Свободный слот {direction}: {start.strftime('%d.%m.%Y в %H:%M')}.\n"
+        "Откройте расписание и ответьте: «Я готов прийти» или «Не смогу»."
+    )
+
+
+@app.post("/api/coach/trainings/{training_id}/extra/offer")
+async def api_coach_extra_offer(
+    training_id: int, coach: Annotated[dict, Depends(require_coach)]
+):
+    """Тренер предлагает игрокам из очереди дополнительный час."""
+    training = await db.get_training(training_id)
+    if (
+        training is None
+        or training["deleted_at"]
+        or not await _can_manage_training(training, coach["telegram_id"])
+    ):
+        return error_json("Тренировка не найдена", 404)
+    offer_id, status, candidate = await extra_offers.create_offer(
+        training_id, coach["telegram_id"], int(time.time())
+    )
+    if offer_id is None:
+        messages = {
+            "not_eligible": "Условия для дополнительной тренировки не выполнены",
+            "no_slot": "Свободного часа или корта нет",
+            "active_exists": "Предложение уже отправлено",
+            "not_found": "Тренировка не найдена",
+        }
+        return error_json(messages.get(status, "Не удалось создать предложение"), 409)
+    if status == "created":
+        offer = await db.get_extra_offer(offer_id)
+        if offer is not None:
+            _spawn(
+                _notify_extra_invites(
+                    offer_id, _extra_offer_text(offer, title=training["training_type"] or training["title"])
+                )
+            )
+        await _log_moderation(
+            training_id,
+            coach["telegram_id"],
+            "extra_offer",
+            after={"offer_id": offer_id, "candidate": candidate},
+        )
+    return {
+        "ok": True,
+        "status": status,
+        "offer_id": offer_id,
+        "extra": await _extra_view_for(
+            training_id, coach["telegram_id"], coach_view=True
+        ),
+    }
+
+
+@app.get("/api/trainings/{training_id}/extra")
+async def api_training_extra(
+    training_id: int, user: Annotated[dict, Depends(current_user)]
+):
+    training = await db.get_training(training_id)
+    if training is None or training["deleted_at"]:
+        return error_json("Тренировка не найдена", 404)
+    is_coach = bool(user.get("is_coach")) and await _can_manage_training(
+        training, user["telegram_id"]
+    )
+    if user.get("is_coach") and not is_coach:
+        return error_json("Тренировка не найдена", 404)
+    return {
+        "ok": True,
+        "extra": await _extra_view_for(
+            training_id, int(user["telegram_id"]), coach_view=is_coach
+        ),
+    }
+
+
+async def _respond_to_extra(
+    offer_id: int, user_id: int, response: str
+) -> JSONResponse | dict[str, Any]:
+    now = int(time.time())
+    ok, status, fallback_id = await extra_offers.respond_to_offer(
+        offer_id, user_id, response, now
+    )
+    if not ok:
+        return error_json(
+            {
+                "not_invited": "Вы не приглашены в это предложение",
+                "expired": "Время ответа истекло",
+                "closed": "Предложение уже закрыто",
+                "not_found": "Предложение не найдено",
+                "bad_response": "Некорректный ответ",
+            }.get(status, "Не удалось сохранить ответ"),
+            409 if status in {"expired", "closed"} else 403,
+        )
+    offer = await db.get_extra_offer(offer_id)
+    if offer is not None and status in {"pending_coach", "declined_by_player", "cancelled_slot_taken"}:
+        if status == "pending_coach":
+            await _send_user_message(
+                int(offer["coach_id"]),
+                "✅ Оба игрока готовы прийти на дополнительную тренировку. "
+                "Забронируйте корт в Park Krasnodar и подтвердите создание.",
+            )
+        elif status == "cancelled_slot_taken":
+            await _send_user_message(
+                int(offer["coach_id"]),
+                "⚠️ Корт на выбранный час уже заняли — ищем запасной слот.",
+            )
+    view = None
+    if offer is not None:
+        view = await _extra_view_for(
+            int(offer["source_training_id"]), user_id, coach_view=False
+        )
+    return {
+        "ok": True,
+        "status": status,
+        "offer_id": offer_id,
+        "fallback_offer_id": fallback_id,
+        "extra": view,
+    }
+
+
+@app.post("/api/extra/{offer_id}/respond")
+async def api_extra_respond(
+    offer_id: int,
+    payload: ExtraRespondIn,
+    user: Annotated[dict, Depends(current_user)],
+):
+    response = "declined" if payload.response == "decline" else payload.response
+    return await _respond_to_extra(offer_id, int(user["telegram_id"]), response)
+
+
+@app.post("/api/trainings/{training_id}/extra/respond")
+async def api_training_extra_respond(
+    training_id: int,
+    payload: ExtraRespondIn,
+    user: Annotated[dict, Depends(current_user)],
+):
+    """Ответ на карточке: при необходимости лениво создаёт предложение."""
+    training = await db.get_training(training_id)
+    if training is None or training["deleted_at"]:
+        return error_json("Тренировка не найдена", 404)
+    offer = await db.get_active_extra_offer(training_id)
+    if offer is None:
+        offer_id, status, _ = await extra_offers.create_offer(
+            training_id, int(training["created_by"]), int(time.time())
+        )
+        if offer_id is None:
+            message = (
+                "Условия для дополнительной тренировки не выполнены"
+                if status == "not_eligible"
+                else "Свободного часа или корта нет"
+            )
+            return error_json(message, 409)
+        offer = await db.get_extra_offer(offer_id)
+        assert offer is not None
+        _spawn(
+            _notify_extra_invites(
+                offer_id,
+                _extra_offer_text(offer, title=training["training_type"] or training["title"]),
+            )
+        )
+    response = "declined" if payload.response == "decline" else payload.response
+    return await _respond_to_extra(int(offer["id"]), int(user["telegram_id"]), response)
+
+
+@app.post("/api/extra/{offer_id}/dismiss")
+async def api_extra_dismiss(
+    offer_id: int, user: Annotated[dict, Depends(current_user)]
+):
+    ok = await db.dismiss_extra_offer(offer_id, int(user["telegram_id"]))
+    if not ok:
+        return error_json("Предложение не найдено", 404)
+    return {"ok": True}
+
+
+async def _extra_offer_for_coach(
+    offer_id: int, coach: dict[str, Any]
+) -> aiosqlite.Row | JSONResponse:
+    offer = await db.get_extra_offer(offer_id)
+    if offer is None:
+        return error_json("Предложение не найдено", 404)
+    training = await db.get_training(int(offer["source_training_id"]))
+    if (
+        training is None
+        or not await _can_manage_training(training, coach["telegram_id"])
+    ):
+        return error_json("Предложение не найдено", 404)
+    return offer
+
+
+@app.post("/api/coach/extra/{offer_id}/confirm")
+async def api_coach_extra_confirm(
+    offer_id: int,
+    payload: ExtraConfirmIn,
+    coach: Annotated[dict, Depends(require_coach)],
+):
+    offer = await _extra_offer_for_coach(offer_id, coach)
+    if isinstance(offer, JSONResponse):
+        return offer
+    ok, status, new_training_id = await extra_offers.confirm_offer(
+        offer_id,
+        coach["telegram_id"],
+        court_number=payload.court_number,
+        court_booked=payload.court_booked,
+    )
+    if not ok:
+        return error_json(
+            {
+                "court_not_booked": "Отметьте, что корт забронирован в Park Krasnodar",
+                "bad_court": "Номер корта — 1, 2 или 3",
+                "closed": "Предложение уже закрыто",
+                "expired": "Срок брони корта истёк",
+                "source_changed": "Исходная тренировка или очередь изменились",
+                "slot_taken": "Час уже занят в расписании SQASSIT",
+            }.get(status, "Не удалось подтвердить предложение"),
+            409,
+        )
+    source_training_id = int(offer["source_training_id"])
+    await _log_moderation(
+        source_training_id,
+        coach["telegram_id"],
+        "extra_confirm",
+        after={
+            "offer_id": offer_id,
+            "training_id": new_training_id,
+            "court_number": payload.court_number,
+            "park_rental_id": payload.park_rental_id,
+        },
+    )
+    training = await db.get_training(new_training_id) if new_training_id else None
+    if training is not None:
+        text = (
+            "✅ Дополнительная тренировка создана! "
+            f"{_extra_offer_text(offer, title=training['training_type'])}"
+        )
+        _spawn(_notify_extra_invites(offer_id, text))
+        _spawn(_notify_training_changed(training, False))
+    return {
+        "ok": True,
+        "training_id": new_training_id,
+        "training": (
+            await _coach_training_snapshot(new_training_id, coach["telegram_id"])
+            if new_training_id
+            else None
+        ),
+    }
+
+
+@app.post("/api/coach/extra/{offer_id}/decline")
+async def api_coach_extra_decline(
+    offer_id: int,
+    coach: Annotated[dict, Depends(require_coach)],
+    payload: CancelIn | None = None,
+):
+    offer = await _extra_offer_for_coach(offer_id, coach)
+    if isinstance(offer, JSONResponse):
+        return offer
+    if offer["status"] not in {"collecting", "pending_coach"}:
+        return error_json("Предложение уже закрыто", 409)
+    reason = (payload.reason if payload is not None else "") or "declined_by_coach"
+    await db.set_extra_offer_status(offer_id, "declined_by_coach", cancel_reason=reason[:120])
+    await _log_moderation(
+        int(offer["source_training_id"]),
+        coach["telegram_id"],
+        "extra_decline",
+        reason=reason[:120],
+        after={"offer_id": offer_id},
+    )
+    return {
+        "ok": True,
+        "extra": await _extra_view_for(
+            int(offer["source_training_id"]), coach["telegram_id"], coach_view=True
+        ),
+    }
+
+
+@app.post("/api/coach/extra/{offer_id}/slot-taken")
+async def api_coach_extra_slot_taken(
+    offer_id: int, coach: Annotated[dict, Depends(require_coach)]
+):
+    offer = await _extra_offer_for_coach(offer_id, coach)
+    if isinstance(offer, JSONResponse):
+        return offer
+    ok, fallback_id = await extra_offers.slot_taken_offer(offer_id, int(time.time()))
+    if not ok:
+        return error_json("Предложение уже закрыто", 409)
+    await _log_moderation(
+        int(offer["source_training_id"]),
+        coach["telegram_id"],
+        "extra_slot_taken",
+        after={"offer_id": offer_id, "fallback_offer_id": fallback_id},
+    )
+    if fallback_id is not None:
+        fallback = await db.get_extra_offer(fallback_id)
+        source = await db.get_training(int(offer["source_training_id"]))
+        if fallback is not None:
+            _spawn(
+                _notify_extra_invites(
+                    fallback_id,
+                    _extra_offer_text(
+                        fallback,
+                        title=(source["training_type"] or source["title"]) if source else "",
+                    ),
+                )
+            )
+    return {
+        "ok": True,
+        "fallback_offer_id": fallback_id,
+        "extra": await _extra_view_for(
+            int(offer["source_training_id"]), coach["telegram_id"], coach_view=True
+        ),
+    }
+
+
+@app.get("/api/coach/moderation-log")
+async def api_coach_moderation_log(
+    coach: Annotated[dict, Depends(require_coach)],
+    training_id: int | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    rows = await db.list_moderation_log_for_coach(
+        coach["telegram_id"], training_id=training_id, limit=limit
+    )
+    items = []
+    for row in rows:
+        try:
+            before = json.loads(row["before_json"] or "{}")
+        except (TypeError, ValueError):
+            before = {}
+        try:
+            after = json.loads(row["after_json"] or "{}")
+        except (TypeError, ValueError):
+            after = {}
+        items.append({
+            "id": row["id"],
+            "training_id": row["training_id"],
+            "actor_id": row["actor_id"],
+            "actor_name": row["actor_name"] or "",
+            "action": row["action"],
+            "reason": row["reason"] or "",
+            "before": before,
+            "after": after,
+            "created_at": row["created_at"],
+        })
+    return {"ok": True, "log": items}
+
 
 @app.get("/api/levels")
 async def api_levels(user: Annotated[dict, Depends(current_user)]):
@@ -4820,7 +5787,7 @@ async def _notify_new_coach(tg_id: int) -> None:
             ]])
         await bot_module.send_temporary_notification(
             app.state.bot, tg_id,
-            "Вам выдан доступ тренера 🏸\nОткройте приложение — появится вкладка «Тренер».",
+            "Вам выдан доступ тренера 🏸\nОткройте приложение — панель тренера будет в разделе «Расписание».",
             reply_markup=markup,
         )
     except Exception:
@@ -4938,7 +5905,7 @@ async def api_reject_application(
 async def _notify_application_decision(telegram_id: int, *, approved: bool) -> None:
     """Фоновое уведомление заявителю о решении по заявке (Web App)."""
     text = (
-        "🎉 Ваша заявка одобрена! Откройте приложение — появится вкладка «Тренер»."
+        "🎉 Ваша заявка одобрена! Откройте приложение — панель тренера будет в разделе «Расписание»."
         if approved
         else "Ваша заявка на тренера отклонена."
     )

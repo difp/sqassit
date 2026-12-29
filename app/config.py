@@ -75,6 +75,8 @@ class Settings:
     enable_api_docs: bool
     phone_required_from: datetime | None
     require_event_approval: bool
+    yandex_maps_api_key: str = ""
+    park_base_url: str = "https://lk.parkkrasnodar.com"
 
 
 def load_settings() -> Settings:
@@ -132,6 +134,9 @@ def load_settings() -> Settings:
         phone_required_from=phone_required_from,
         require_event_approval=_optional("REQUIRE_EVENT_APPROVAL", "false").lower()
         in ("1", "true", "yes", "on"),
+        yandex_maps_api_key=_optional("YANDEX_MAPS_API_KEY"),
+        park_base_url=_optional("PARK_BASE_URL", "https://lk.parkkrasnodar.com")
+        or "https://lk.parkkrasnodar.com",
     )
 
 
@@ -181,6 +186,21 @@ AUTH_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # серверная сессия �
 BOOKING_CANCEL_LOCK_MINUTES = 270  # 4.5 часа — окно, когда игрок сам отменить не может
 DEFAULT_REMINDER_OFFSET_MINUTES = 270  # 4.5 часа — автонапоминание по умолчанию
 DEFAULT_TRAINING_DURATION_MINUTES = 60
+
+# Районы-ориентиры для подсказки о дороге (координаты и время без пробок).
+TRAFFIC_DISTRICTS = (
+    {"id": "center", "title": "Центр", "lat": 45.0355, "lon": 38.9753, "base_min": 15},
+    {"id": "festivalny", "title": "Фестивальный", "lat": 45.0122, "lon": 38.9518, "base_min": 20},
+    {"id": "cheremushki", "title": "Черёмушки", "lat": 45.0540, "lon": 38.9260, "base_min": 25},
+    {"id": "yubileyny", "title": "Юбилейный", "lat": 45.0505, "lon": 38.9870, "base_min": 25},
+    {"id": "gidrostroiteley", "title": "Гидростроителей", "lat": 45.0130, "lon": 38.9980, "base_min": 25},
+)
+PARK_NAME = "Park Krasnodar"
+PARK_LAT = 45.0308
+PARK_LON = 38.9490
+TRAFFIC_FRESH_SECONDS = 30 * 60
+TRAFFIC_DAILY_LIMIT = 900
+PARK_PRICE_RUB = 2400
 
 # Допустимые уровни игры (тренер выбирает один; пустая строка = не указан).
 TRAINING_LEVELS = (

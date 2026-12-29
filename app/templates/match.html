@@ -10,6 +10,12 @@
 {% endblock %}
 
 {% block content %}
+<div class="match-hero" aria-hidden="true">
+  <div class="match-ball" title="Сквош-мяч">
+    <span class="match-ball__dot match-ball__dot--a"></span>
+    <span class="match-ball__dot match-ball__dot--b"></span>
+  </div>
+</div>
 <div id="matches-loading" class="loading-state" role="status" aria-live="polite">
   <span class="squash-loader" aria-hidden="true">
     <svg class="squash-loader__ring" viewBox="0 0 44 44" fill="none">
@@ -583,7 +589,11 @@ matchCoauthorsList.addEventListener('click', async (ev) => {
   } catch (e) { toast(e.message); }
 });
 
-window.PAGE_REFRESH = loadMatches;
+window.PAGE_REFRESH = async () => {
+  await loadMatches();
+  const add = document.getElementById('match-add');
+  if (add && APP.me) add.hidden = false;
+};
 // Матчи не зависят от профиля: запрашиваем их сразу, а роль проверяем
 // параллельно. Это убирает лишнее ожидание при открытии вкладки.
 const matchesJob = loadMatches();

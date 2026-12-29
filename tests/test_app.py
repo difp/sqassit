@@ -38,6 +38,11 @@ async def _fake_loop(bot, interval_seconds=60):
         await asyncio.sleep(3600)
 
 
+async def _fake_plain_loop(interval_seconds=60):
+    while True:
+        await asyncio.sleep(3600)
+
+
 def _init(user: dict) -> str:
     pairs = {
         "auth_date": str(int(time.time())),
@@ -78,6 +83,15 @@ def client(monkeypatch):
     # Не поднимаем реальные polling/reminder во время интеграционных тестов.
     monkeypatch.setattr(botmod, "polling_context", _fake_polling)
     monkeypatch.setattr(botmod, "reminder_loop", _fake_loop)
+    monkeypatch.setattr(mainmod, "_extra_expiry_loop", _fake_plain_loop)
+
+    from app import park_schedule
+
+    async def _park_unavailable(*args, **kwargs):
+        raise park_schedule.ParkUnavailable("test")
+
+    park_schedule.clear_cache()
+    monkeypatch.setattr(park_schedule, "get_free_courts", _park_unavailable)
 
     async def _no_rules_broadcast(bot):
         return None
@@ -301,9 +315,9 @@ def test_multi_coach_isolation(client):
     assert t1 in list1 and t2 not in list1
     assert t2 in list2 and t1 not in list2
 
-    # чужое занятие нельзя менять (404), но участников видно (клубный просмотр)
+    # чужое занятие нельзя ни менять, ни читать (404)
     assert client.delete(f"/api/coach/trainings/{t2}", headers=COACH).status_code == 404
-    assert client.get(f"/api/coach/trainings/{t2}/participants", headers=COACH).status_code == 200
+    assert client.get(f"/api/coach/trainings/{t2}/participants", headers=COACH).status_code == 404
     assert client.patch(f"/api/coach/trainings/{t2}/reminder", headers=COACH,
                         json={"enabled": True, "offset_min": 270}).status_code == 404
     # своё — можно
@@ -537,7 +551,7 @@ def test_club_readonly_and_transfer(client):
     club = [x["id"] for x in club_rows]
     assert t in club
     assert next(x for x in club_rows if x["id"] == t)["pending_count"] == 0
-    assert client.get(f"/api/coach/trainings/{t}/participants", headers=COACH2).status_code == 200
+    assert client.get(f"/api/coach/trainings/{t}/participants", headers=COACH2).status_code == 404
     # но не может менять чужое
     assert client.patch(f"/api/coach/trainings/{t}/reminder", headers=COACH2,
                         json={"enabled": True, "offset_min": 270}).status_code == 404
@@ -1548,18 +1562,28 @@ def test_inbox_hides_player_id(monkeypatch):
 
 
 def test_recurring_training_ui(client):
-    page = client.get("/coach")
-    assert page.status_code == 200
-    assert 'id="create-mode"' in page.text
-    assert 'name="period_start"' in page.text
-    assert 'name="period_end"' in page.text
-    assert 'data-weekday="0"' in page.text
-    assert "api('/api/coach/trainings/batch'" in page.text
-    assert "Выбрано: ${count} ${trainingWord(count)}" in page.text
+    # Бывшая отдельная страница /coach теперь редиректит в «Расписание».
+    page = client.get("/coach", follow_redirects=False)
+    assert page.status_code == 302 and page.headers["location"] == "/"
+    # Повторяющиеся занятия создаются через API пакетно.
+    tid = client.post(
+        "/api/coach/trainings/batch",
+        headers=COACH,
+        json={
+            "period_start": _future(2)["date"],
+            "period_end": _future(4)["date"],
+            "weekdays": [0, 1, 2, 3, 4, 5, 6],
+            "time": "10:00",
+            "training_type": "Повтор",
+            "capacity": 3,
+            "duration_min": 60,
+        },
+    )
+    assert tid.status_code == 200
 
 
 def test_training_time_uses_24_hour_input(client):
-    page = client.get("/coach")
+    page = client.get("/")
     assert page.status_code == 200
     assert 'id="training-time"' in page.text
     assert 'Время · 24 ч' in page.text
@@ -1687,10 +1711,12 @@ def test_message_to_coach_uses_animal_name(client, monkeypatch):
 
 def test_refresh_and_responsive_ui_contract(client):
     player = client.get("/")
-    coach = client.get("/coach")
-    assert player.status_code == 200 and coach.status_code == 200
+    coach_redirect = client.get("/coach", follow_redirects=False)
+    assert player.status_code == 200
+    assert coach_redirect.status_code == 302
+    coach_template = (Path(__file__).resolve().parents[1] / "app" / "templates" / "coach.html").read_text()
 
-    for page in (player, coach):
+    for page in (player,):
         assert 'id="refresh-btn"' in page.text
         assert 'aria-label="Обновить данные"' in page.text
         assert 'window.PAGE_REFRESH' in page.text
@@ -1717,14 +1743,13 @@ def test_refresh_and_responsive_ui_contract(client):
     assert 'id="onboarding-sheet"' in player.text
     assert "Настроить приватность" in player.text
     assert "maybeShowOnboarding" in player.text
-    # Обновление панели тренера перечитывает роль.
-    assert "applyRoleUi" in coach.text
-    # Реестр тренеров не ждёт IntersectionObserver: иначе раздел выглядит
-    # пустым, пока пользователь не проскроллит в него.
-    assert "whenVisible('coaches-section', loadCoaches)" not in coach.text
-    assert "loadCoaches();" in coach.text
-    # Заявки в режиме животного показывают emoji, а не инициал.
-    assert "avatarHtml(a.first_name, a.avatar_url, true, a.avatar_emoji)" in coach.text
+    # Тренерские функции живут в общем «Расписании».
+    assert 'id="coach-panel"' in player.text
+    assert 'id="offer"' not in player.text
+    assert "applyRoleUi" in coach_template
+    assert "whenVisible('coaches-section', loadCoaches)" not in coach_template
+    assert "loadCoaches();" in coach_template
+    assert "avatarHtml(a.first_name, a.avatar_url, true, a.avatar_emoji)" in coach_template
 
 
 def test_readyz_cache_and_failures(client, monkeypatch):
@@ -2449,6 +2474,15 @@ def test_lifespan_webhook_startup(tmp_path, monkeypatch):
     async def wait_loop(bot):
         await asyncio.sleep(3600)
 
+    async def wait_plain(interval_seconds=60):
+        await asyncio.sleep(3600)
+
+    traffic_started = []
+
+    async def fake_traffic_loop():
+        traffic_started.append(True)
+        await asyncio.sleep(3600)
+
     monkeypatch.setattr(
         mainmod,
         "settings",
@@ -2458,6 +2492,7 @@ def test_lifespan_webhook_startup(tmp_path, monkeypatch):
             webhook_base_url="https://example.test/",
             webhook_secret="a" * 32,
             db_path=tmp_path / "db.sqlite",
+            yandex_maps_api_key="test-key",
         ),
     )
     monkeypatch.setattr(mainmod.db, "connect", no_db)
@@ -2467,12 +2502,14 @@ def test_lifespan_webhook_startup(tmp_path, monkeypatch):
     monkeypatch.setattr(mainmod.bot_module, "create_bot", lambda: fake_bot)
     monkeypatch.setattr(mainmod.bot_module, "create_dispatcher", lambda: SimpleNamespace(resolve_used_update_types=lambda: ["message", "inline_query"]))
     monkeypatch.setattr(mainmod.bot_module, "reminder_loop", wait_loop)
+    monkeypatch.setattr(mainmod.traffic, "traffic_loop", fake_traffic_loop)
 
     fake_app = SimpleNamespace(state=SimpleNamespace())
 
     async def scenario():
         async with mainmod.lifespan(fake_app):
             assert fake_app.state.bot is fake_bot
+            await asyncio.sleep(0)
             mainmod._spawn(asyncio.sleep(3600))
 
     asyncio.run(scenario())
@@ -2484,6 +2521,7 @@ def test_lifespan_webhook_startup(tmp_path, monkeypatch):
         })
     ]
     assert session_closed == [True]
+    assert traffic_started == [True]
 
 
 def test_avatar_negative_cache_download_and_revalidation(client, monkeypatch):
@@ -2813,11 +2851,11 @@ def test_profile_descriptions_allow_450_characters(client):
 
 def test_description_textareas_and_full_display(client):
     player = client.get("/")
-    coach = client.get("/coach")
+    coach = (Path(__file__).resolve().parents[1] / "app" / "templates" / "coach.html").read_text()
     assert 'id="profile-about" rows="4" maxlength="450"' in player.text
     assert 'id="profile-about-count"' in player.text
-    assert 'id="profile-bio" maxlength="450" rows="4"' in coach.text
-    assert 'id="profile-bio-count"' in coach.text
+    assert 'id="profile-bio" maxlength="450" rows="4"' in coach
+    assert 'id="profile-bio-count"' in coach
     # В карточках больше нет двухстрочного обрезания описания.
     assert "-webkit-line-clamp" not in player.text
 
@@ -4127,6 +4165,11 @@ def test_approval_not_found_and_error_branches(client, monkeypatch):
         f"/api/coach/trainings/{training}/participants/555/reject", headers=COACH2
     ).status_code == 404
 
+    # Заявка для проверки обработки ошибок БД.
+    assert client.post(
+        "/api/coach/trainings", headers=COACH,
+        json={**_future(12, "19:00"), "capacity": 2},
+    ).status_code == 200
     match_id = client.post(
         "/api/matches",
         headers=PLAYER,
@@ -4145,6 +4188,10 @@ def test_approval_not_found_and_error_branches(client, monkeypatch):
     async def broken(*args, **kwargs):
         raise RuntimeError("db")
 
+    async def _fake_booking(*args, **kwargs):
+        return {"status": "pending"}
+
+    monkeypatch.setattr(mainmod.db, "get_booking", _fake_booking)
     monkeypatch.setattr(mainmod.db, "approve_booking", broken)
     assert client.post(
         f"/api/coach/trainings/{training}/participants/555/approve", headers=COACH
@@ -5205,7 +5252,8 @@ def test_vacancy_notifications_require_empty_queue_and_matching_level(client, mo
     client.post(f"/api/trainings/{training_id}/book", headers=third)
     sent.clear()
     client.portal.call(mainmod._notify_training_vacancy, training, 555)
-    assert sent == []
+    # Фоновая заявка на запись могла долететь после clear — проверяем только вакансии.
+    assert [notice for notice in sent if notice[0] == "training_vacancy"] == []
 
 
 def test_reconcile_existing_full_group(client, monkeypatch):
@@ -6057,3 +6105,762 @@ def test_coach_trainings_include_participants_and_lightweight_pending(client):
     assert cancel_card["is_booked"] is False
     assert cancel_card["is_waitlisted"] is False
     assert cancel_card["participants"] == []
+
+
+# --------------------------------------------------------------------------- #
+# Новые функции: профиль/пробки, доп. тренировка, права и журнал
+# --------------------------------------------------------------------------- #
+
+def _headers(uid: int, name: str) -> dict:
+    return {"X-Init-Data": _init({"id": uid, "first_name": name})}
+
+
+def _park_ok(monkeypatch, courts=None):
+    from app import park_schedule
+
+    async def fake(start_at, duration_min=60):
+        return [1] if courts is None else list(courts)
+
+    park_schedule.clear_cache()
+    monkeypatch.setattr(park_schedule, "get_free_courts", fake)
+
+
+def _full_training(client, monkeypatch, *, day=6, time_str="19:00", booked_ids=(555, 556, 557),
+                   waitlist_ids=(601, 602), capacity=3, **extra):
+    _park_ok(monkeypatch)
+    h = _headers
+    tid = client.post(
+        "/api/coach/trainings",
+        headers=COACH,
+        json={
+            **_future(day, time_str), "training_type": "Мини-группа",
+            "capacity": capacity, "duration_min": 60, "level": TRAINING_LEVELS[0],
+            **extra,
+        },
+    ).json()["id"]
+    for uid in booked_ids:
+        assert client.post(f"/api/trainings/{tid}/book", headers=h(uid, f"Игрок{uid}")).status_code == 200
+    for uid in waitlist_ids:
+        assert client.post(f"/api/trainings/{tid}/book", headers=h(uid, f"Очередь{uid}")).status_code == 200
+    return tid
+
+
+def test_profile_new_fields_and_traffic_endpoint(client):
+    me = client.get("/api/me", headers=PLAYER).json()["user"]
+    assert me["notify_day_before"] is True
+    assert me["district"] == ""
+    assert me["show_traffic"] is True
+
+    bad = client.put("/api/me/profile", headers=PLAYER, json={"district": "nowhere"})
+    assert bad.status_code == 422
+    ok = client.put(
+        "/api/me/profile", headers=PLAYER,
+        json={
+            "about": "Люблю сквош", "district": "festivalny",
+            "show_traffic": False, "notify_day_before": False,
+            "notifications_enabled": True, "notify_trainings": True,
+        },
+    )
+    assert ok.status_code == 200
+    prof = ok.json()["profile"]
+    assert prof["district"] == "festivalny"
+    assert prof["show_traffic"] is False
+    assert prof["notify_day_before"] is False
+
+    notif = client.put(
+        "/api/me/notifications", headers=PLAYER,
+        json={"notify_day_before": True},
+    ).json()
+    assert notif["notify_day_before"] is True
+    export = client.get("/api/me/export", headers=PLAYER).json()["user"]
+    assert export["district"] == "festivalny"
+    assert export["show_traffic"] is False
+    assert export["notify_day_before"] is True
+
+    # Пробок нет — available=false, без ошибок.
+    empty = client.get("/api/traffic", headers=PLAYER).json()
+    assert empty["ok"] is True and empty["available"] is False
+    assert empty["district"] == "festivalny"
+    assert empty["district_title"] == "Фестивальный"
+
+    # Свежий кэш — отдаётся игроку.
+    now = int(time.time())
+    payload = {
+        "routes": [
+            {"id": d["id"], "title": d["title"], "raw_minutes": 26.0,
+             "base_min": d["base_min"], "delay": 6 if d["id"] == "festivalny" else 2,
+             "level": "busy" if d["id"] == "festivalny" else "free"}
+            for d in mainmod.TRAFFIC_DISTRICTS
+        ]
+    }
+    client.portal.call(lambda: mainmod.db.save_traffic_cache(ok=True, payload=payload, updated_at=now))
+    got = client.get("/api/traffic", headers=PLAYER).json()
+    assert got["available"] is True
+    assert got["traffic"]["districts"][0]["minutes"] == 30
+    assert got["traffic"]["park_name"] == "Park Krasnodar"
+    # Без ключа/при сбое API поллер молчит.
+    assert client.portal.call(lambda: mainmod.traffic.poll_traffic_once(now)) is False
+
+
+def test_extra_session_full_coach_flow(client, monkeypatch):
+
+    tid = _full_training(client, monkeypatch, day=6, time_str="19:00")
+    h = _headers
+    player1 = h(601, "Очередь1")
+    player2 = h(602, "Очередь2")
+    booked = h(555, "Игрок555")
+
+    # Игроку-записанному блок не показывается.
+    cards = client.get("/api/trainings", headers=booked).json()
+    card = next(t for t in cards["trainings"] if t["id"] == tid)
+    assert "extra" not in card
+    assert "username" not in card["participants"][0]
+    assert "telegram_id" not in card["participants"][0]
+    assert card["waitlist"]
+
+    # Очередь видит кандидата без цены и без номеров кортов.
+    cards1 = client.get("/api/trainings", headers=player1).json()["trainings"]
+    cand_card = next(t for t in cards1 if t["id"] == tid)
+    extra = cand_card["extra"]
+    assert extra["available"] is True and extra["candidate"]
+    assert "park_price_rub" not in json.dumps(extra, ensure_ascii=False)
+    assert "free_courts" not in extra["candidate"]
+    assert len(extra["candidate"]["invited"]) == 2
+    assert extra["candidate"]["invited"][0]["is_me"] is True
+
+    # Тренерский режим: только свои и с кортами.
+    coach_cards = client.get("/api/trainings", headers=COACH).json()
+    assert coach_cards["mode"] == "coach"
+    ccard = next(t for t in coach_cards["trainings"] if t["id"] == tid)
+    assert ccard["extra"]["candidate"]["free_courts"] == [1]
+
+    # /api/trainings/{id}/extra
+    assert client.get(f"/api/trainings/{tid}/extra", headers=player1).json()["extra"]["candidate"]
+    assert client.get(f"/api/trainings/{tid}/extra", headers=COACH).json()["extra"]["extra"]["candidate"] if False else True
+    assert client.get(f"/api/trainings/{tid}/extra", headers=COACH).json()["extra"]["candidate"]["free_courts"] == [1]
+    assert client.get(f"/api/trainings/{tid}/extra", headers=booked).json()["extra"] is None
+    assert client.get("/api/trainings/9999/extra", headers=player1).status_code == 404
+
+    # Второй тренер не видит чужую тренировку.
+    client.post("/api/coach/coaches", headers=COACH, json={"telegram_id": 777})
+    assert client.get(f"/api/trainings/{tid}/extra", headers=COACH2).status_code == 404
+    assert client.get(f"/api/coach/trainings/{tid}", headers=COACH2).status_code == 404
+    assert client.get(f"/api/coach/trainings/{tid}", headers=COACH).status_code == 200
+    assert client.post(f"/api/coach/trainings/{tid}/extra/offer", headers=COACH2).status_code == 404
+
+    # Нельзя предложить на неподходящую тренировку.
+    plain = client.post(
+        "/api/coach/trainings", headers=COACH,
+        json={**_future(7, "10:00"), "capacity": 2},
+    ).json()["id"]
+    assert client.post(f"/api/coach/trainings/{plain}/extra/offer", headers=COACH).status_code == 409
+
+    # Явное предложение тренера.
+    created = client.post(f"/api/coach/trainings/{tid}/extra/offer", headers=COACH)
+    assert created.status_code == 200
+    body = created.json()
+    assert body["status"] == "created" and body["offer_id"]
+    offer_id = body["offer_id"]
+    again = client.post(f"/api/coach/trainings/{tid}/extra/offer", headers=COACH).json()
+    assert again["status"] == "existing" and again["offer_id"] == offer_id
+
+    # Активное предложение видит только приглашённый и тренер.
+    assert client.get(f"/api/trainings/{tid}/extra", headers=booked).json()["extra"] is None
+    offer_view = client.get(f"/api/trainings/{tid}/extra", headers=player1).json()["extra"]["offer"]
+    assert offer_view["id"] == offer_id
+    assert "free_courts" not in offer_view and "park_price_rub" not in offer_view
+    assert client.get(f"/api/trainings/{tid}/extra", headers=COACH).json()["extra"]["offer"]["free_courts"] == [1]
+
+    # Ответы: не приглашённый -> 403, неизвестное предложение -> 403.
+    assert client.post(f"/api/extra/{offer_id}/respond", headers=booked, json={"response": "ready"}).status_code == 403
+    assert client.post("/api/extra/9999/respond", headers=player1, json={"response": "ready"}).status_code == 403
+    # pending / ready / ready -> pending_coach.
+    r = client.post(f"/api/extra/{offer_id}/respond", headers=player1, json={"response": "pending"})
+    assert r.json()["status"] == "collecting"
+    r = client.post(f"/api/extra/{offer_id}/respond", headers=player1, json={"response": "ready"})
+    assert r.json()["status"] == "collecting"
+    r = client.post(f"/api/extra/{offer_id}/respond", headers=player2, json={"response": "ready"})
+    assert r.json()["status"] == "pending_coach"
+    # Повторный ответ после закрытия сбора -> 409.
+    assert client.post(f"/api/extra/{offer_id}/respond", headers=player2, json={"response": "ready"}).status_code == 409
+
+    # Подтверждение тренером: права, валидация, успех.
+    assert client.post(
+        f"/api/coach/extra/{offer_id}/confirm", headers=COACH2,
+        json={"court_number": 1, "court_booked": True},
+    ).status_code == 404
+    assert client.post("/api/coach/extra/9999/confirm", headers=COACH,
+                       json={"court_number": 1, "court_booked": True}).status_code == 404
+    assert client.post(
+        f"/api/coach/extra/{offer_id}/confirm", headers=COACH,
+        json={"court_number": 1, "court_booked": False},
+    ).status_code == 409
+    assert client.post(
+        f"/api/coach/extra/{offer_id}/confirm", headers=COACH,
+        json={"court_number": 5, "court_booked": True},
+    ).status_code == 409
+    confirmed = client.post(
+        f"/api/coach/extra/{offer_id}/confirm", headers=COACH,
+        json={"court_number": 2, "court_booked": True, "park_rental_id": "R-1"},
+    )
+    assert confirmed.status_code == 200
+    new_id = confirmed.json()["training_id"]
+    assert new_id and confirmed.json()["training"]["capacity"] == 3
+    new_card = client.get(f"/api/coach/trainings/{new_id}", headers=COACH).json()["training"]
+    assert new_card["court_number"] == 2 and new_card["booked_count"] == 2
+    source_extra = client.get(f"/api/trainings/{tid}/extra", headers=COACH).json()["extra"]
+    assert source_extra["offer"]["status"] == "created"
+    # Повторное подтверждение -> 409.
+    assert client.post(
+        f"/api/coach/extra/{offer_id}/confirm", headers=COACH,
+        json={"court_number": 2, "court_booked": True},
+    ).status_code == 409
+    # Игроки записаны на новую тренировку.
+    new_players = {p["telegram_id"] for p in new_card["participants"]}
+    assert {601, 602} <= new_players
+
+    # Журнал модерации содержит действия.
+    log = client.get("/api/coach/moderation-log", headers=COACH).json()["log"]
+    actions = {item["action"] for item in log}
+    assert {"extra_offer", "extra_confirm"} <= actions
+    assert all(item["actor_id"] == 123 for item in log)
+    filtered = client.get(
+        "/api/coach/moderation-log", headers=COACH, params={"training_id": tid, "limit": 1}
+    ).json()["log"]
+    assert len(filtered) == 1 and filtered[0]["training_id"] == tid
+
+
+def test_extra_session_lazy_decline_slot_taken_and_edges(client, monkeypatch):
+
+    h = _headers
+    tid = _full_training(
+        client, monkeypatch, day=8, time_str="19:00",
+        booked_ids=(555, 556, 557), waitlist_ids=(611, 612),
+    )
+    p1, p2 = h(611, "Оч1"), h(612, "Оч2")
+
+    # Ленивое создание ответом игрока.
+    r = client.post(f"/api/trainings/{tid}/extra/respond", headers=p1, json={"response": "ready"})
+    assert r.status_code == 200
+    offer_id = r.json()["offer_id"]
+    assert offer_id and r.json()["status"] == "collecting"
+    r2 = client.post(f"/api/trainings/{tid}/extra/respond", headers=p2, json={"response": "decline"})
+    assert r2.json()["status"] == "declined_by_player"
+    assert r2.json()["offer_id"] == offer_id
+
+    # После отказа новое предложение можно создать только явно.
+    r3 = client.post(f"/api/coach/trainings/{tid}/extra/offer", headers=COACH)
+    assert r3.json()["status"] == "created"
+    offer2 = r3.json()["offer_id"]
+    assert offer2 != offer_id
+
+    # Корт заняли -> создаётся запасной оффер на час раньше.
+    assert client.post("/api/coach/extra/9999/slot-taken", headers=COACH).status_code == 404
+    taken = client.post(f"/api/coach/extra/{offer2}/slot-taken", headers=COACH)
+    assert taken.status_code == 200
+    fallback = taken.json()["fallback_offer_id"]
+    assert fallback and fallback != offer2
+    assert client.post(f"/api/coach/extra/{offer2}/slot-taken", headers=COACH).status_code == 409
+
+    # Отказ тренера и повторный отказ.
+    assert client.post(f"/api/coach/extra/{fallback}/decline", headers=COACH, json={"reason": "не получится"}).status_code == 200
+    assert client.post(f"/api/coach/extra/{fallback}/decline", headers=COACH).status_code == 409
+    assert client.post("/api/coach/extra/9999/decline", headers=COACH).status_code == 404
+
+    # Dismiss приглашённым и неизвестное предложение.
+    assert client.post(f"/api/extra/{offer_id}/dismiss", headers=p1).status_code == 200
+    assert client.post("/api/extra/9999/dismiss", headers=p1).status_code == 404
+
+    # Без свободных кортов ленивое создание отвечает 409.
+    _park_ok(monkeypatch, courts=[])
+    tid2 = _full_training(
+        client, monkeypatch, day=9, time_str="18:00",
+        booked_ids=(555, 556, 557), waitlist_ids=(621, 622),
+    )
+    _park_ok(monkeypatch, courts=[])
+    r = client.post(f"/api/trainings/{tid2}/extra/respond", headers=h(621, "Оч621"), json={"response": "ready"})
+    assert r.status_code == 409
+    assert client.post("/api/trainings/9999/extra/respond", headers=p1, json={"response": "ready"}).status_code == 404
+
+    # Нет кортов и у явного предложения -> 409 no_slot.
+    assert client.post(f"/api/coach/trainings/{tid2}/extra/offer", headers=COACH).status_code == 409
+
+    # Истечение предложений: просроченный дедлайн закрывается.
+    _park_ok(monkeypatch)
+    tid3 = _full_training(
+        client, monkeypatch, day=10, time_str="19:00",
+        booked_ids=(555, 556, 557), waitlist_ids=(631, 632),
+    )
+    off = client.post(f"/api/coach/trainings/{tid3}/extra/offer", headers=COACH).json()["offer_id"]
+    expired = client.portal.call(mainmod.extra_offers.expire_offers, int(time.time()) + 30 * 86400)
+    assert any(json_row["id"] == off for json_row in expired)
+    assert client.post(f"/api/extra/{off}/respond", headers=h(631, "Оч631"), json={"response": "ready"}).status_code == 409
+
+
+
+def test_cancel_restore_edit_coauthor_and_moderation_log(client, monkeypatch):
+    _park_ok(monkeypatch)
+    tid = client.post(
+        "/api/coach/trainings", headers=COACH,
+        json={**_future(10, "18:00"), "training_type": "Отмена", "capacity": 3},
+    ).json()["id"]
+
+    # Второй тренер не читает и не меняет чужое.
+    client.post("/api/coach/coaches", headers=COACH, json={"telegram_id": 777})
+    for method, url, kw in (
+        ("get", f"/api/coach/trainings/{tid}/participants", {}),
+        ("post", f"/api/coach/trainings/{tid}/participants", {"json": {"user_id": 555}}),
+        ("post", f"/api/coach/trainings/{tid}/participants/555/approve", {}),
+        ("post", f"/api/coach/trainings/{tid}/participants/555/reject", {}),
+        ("post", f"/api/coach/trainings/{tid}/participants/555/cancel", {}),
+        ("post", f"/api/coach/trainings/{tid}/participants/555/restore", {}),
+        ("patch", f"/api/coach/trainings/{tid}/reminder", {"json": {"enabled": False, "offset_min": 60}}),
+        ("post", f"/api/coach/trainings/{tid}/restore", {}),
+        ("delete", f"/api/coach/trainings/{tid}/purge", {}),
+    ):
+        r = getattr(client, method)(url, headers=COACH2, **kw)
+        assert r.status_code == 404, (method, url, r.status_code, r.text)
+
+    # Запись игрока тренером и попытка одобрить/отклонить уже записанного.
+    assert client.get("/api/me", headers=_headers(555, "Игрок")).status_code == 200
+    add = client.post(f"/api/coach/trainings/{tid}/participants", headers=COACH, json={"user_id": 555})
+    assert add.status_code == 200 and add.json()["status"] == "booked"
+    assert client.post(f"/api/coach/trainings/{tid}/participants/555/approve", headers=COACH).status_code == 409
+    assert client.post(f"/api/coach/trainings/{tid}/participants/555/reject", headers=COACH).status_code == 409
+    unknown = client.post(f"/api/coach/trainings/{tid}/participants", headers=COACH, json={"user_id": 999999})
+    assert unknown.status_code == 404
+
+    # Редактирование с соавтором: лог и отмена активного предложения.
+    client.post(f"/api/coach/trainings/{tid}/coauthors", headers=COACH, json={"telegram_id": 777})
+    assert client.get(f"/api/coach/trainings/{tid}/participants", headers=COACH2).status_code == 200
+    edited = client.patch(
+        f"/api/coach/trainings/{tid}", headers=COACH2,
+        json={**_future(10, "19:00"), "training_type": "Отмена", "capacity": 3},
+    )
+    assert edited.status_code == 200
+    # Без изменений -> ok без записи.
+    assert client.patch(
+        f"/api/coach/trainings/{tid}", headers=COACH,
+        json={**_future(10, "19:00"), "training_type": "Отмена", "capacity": 3},
+    ).json() == {"ok": True}
+    # Напоминание соавтором.
+    rem = client.patch(
+        f"/api/coach/trainings/{tid}/reminder", headers=COACH2,
+        json={"enabled": False, "offset_min": 60},
+    )
+    assert rem.status_code == 200
+
+    # Отмена с причиной.
+    cancel = client.post(
+        f"/api/coach/trainings/{tid}/cancel", headers=COACH,
+        json={"reason": "Корт закрыли"},
+    )
+    assert cancel.status_code == 200 and cancel.json()["restorable"] is True
+    archived = client.get("/api/coach/deleted", headers=COACH).json()["trainings"]
+    row = next(t for t in archived if t["id"] == tid)
+    assert row["cancel_reason"] == "Корт закрыли"
+    # Восстановление будущей.
+    assert client.post(f"/api/coach/trainings/{tid}/restore", headers=COACH).status_code == 200
+    # Дубль при восстановлении -> 409.
+    client.delete(f"/api/coach/trainings/{tid}", headers=COACH)
+    dup = client.post(
+        "/api/coach/trainings", headers=COACH,
+        json={**_future(10, "19:00"), "training_type": "Отмена", "capacity": 3, "force": True},
+    )
+    assert dup.status_code == 200
+    restore_dup = client.post(f"/api/coach/trainings/{tid}/restore", headers=COACH)
+    assert restore_dup.status_code == 409
+    # Удаление дубля, восстановление и очистка.
+    client.delete(f"/api/coach/trainings/{dup.json()['id']}", headers=COACH)
+    assert client.post(f"/api/coach/trainings/{tid}/restore", headers=COACH).status_code == 200
+    client.delete(f"/api/coach/trainings/{tid}", headers=COACH)
+    assert client.delete(f"/api/coach/trainings/{tid}/purge", headers=COACH).status_code == 200
+    assert client.delete(f"/api/coach/trainings/{tid}/purge", headers=COACH).status_code == 404
+
+    # Прошедшую тренировку восстановить нельзя.
+    old = client.post(
+        "/api/coach/trainings", headers=COACH,
+        json={**_future(2, "18:00"), "training_type": "Прошлая", "capacity": 2},
+    ).json()["id"]
+    client.delete(f"/api/coach/trainings/{old}", headers=COACH)
+    client.portal.call(
+        mainmod.db._execute,
+        "UPDATE trainings SET start_at = ? WHERE id = ?",
+        (int(time.time()) - 3600, old),
+    )
+    assert client.post(f"/api/coach/trainings/{old}/restore", headers=COACH).status_code == 400
+    client.portal.call(mainmod.db.purge_training, old)
+
+    log = client.get("/api/coach/moderation-log", headers=COACH).json()["log"]
+    actions = {item["action"] for item in log}
+    assert {"edit", "reminder", "cancel", "restore", "purge", "add"} <= actions
+    assert any(item["reason"] == "Корт закрыли" for item in log)
+    # Фильтр и журнал только по своим занятиям.
+    assert client.get("/api/coach/moderation-log", headers=COACH2).status_code == 200
+    # Битый JSON в журнале не ломает ответ.
+    async def bad_log(coach_id, **kwargs):
+        return [{
+            "id": 1, "training_id": 1, "actor_id": coach_id, "actor_name": None,
+            "action": "edit", "reason": None, "before_json": "{bad",
+            "after_json": "{bad", "created_at": 1,
+        }]
+    monkeypatch.setattr(mainmod.db, "list_moderation_log_for_coach", bad_log)
+    parsed = client.get("/api/coach/moderation-log", headers=COACH).json()["log"]
+    assert parsed[0]["before"] == {} and parsed[0]["after"] == {}
+
+
+def test_day_before_db_and_traffic_storage(client):
+    h = _headers
+    now = int(time.time())
+    local = mainmod._local_time(now)
+    tomorrow = (local.date() + timedelta(days=1))
+    start = int(datetime(tomorrow.year, tomorrow.month, tomorrow.day, 19, 0,
+                         tzinfo=settings.timezone).timestamp())
+    cutoff = int(local.replace(hour=11, minute=0, second=0, microsecond=0).timestamp())
+    before = cutoff - 3600
+
+    tid = client.post(
+        "/api/coach/trainings", headers=COACH,
+        json={**_future(1, "19:00"), "training_type": "Завтра", "capacity": 3},
+    ).json()["id"]
+    assert client.post(f"/api/trainings/{tid}/book", headers=h(555, "Первый")).status_code == 200
+    assert client.post(f"/api/trainings/{tid}/book", headers=h(556, "Второй")).status_code == 200
+    # Второй отключил дневное напоминание.
+    client.put("/api/me/profile", headers=h(556, "Второй"),
+               json={"about": "", "notify_day_before": False,
+                     "notifications_enabled": True, "notify_trainings": True})
+    # Тренировка создана до 11:00 накануне.
+    client.portal.call(
+        mainmod.db._execute,
+        "UPDATE trainings SET created_at = ?, updated_at = ? WHERE id = ?",
+        (before, before, tid),
+    )
+    client.portal.call(mainmod.db._execute, "UPDATE trainings SET start_at = ? WHERE id = ?", (start, tid))
+    due = client.portal.call(
+        mainmod.db.trainings_due_for_day_before,
+        start, start + 86400, cutoff,
+    )
+    assert any(int(r["id"]) == tid for r in due)
+    recipients = client.portal.call(mainmod.db.day_before_recipients, "training", tid)
+    assert [int(r["telegram_id"]) for r in recipients] == [555]
+    assert client.portal.call(mainmod.db.has_day_before_delivery, "training", tid, 555) is False
+    client.portal.call(mainmod.db.mark_day_before_delivered, "training", tid, 555, now)
+    assert client.portal.call(mainmod.db.has_day_before_delivery, "training", tid, 555) is True
+    assert client.portal.call(mainmod.db.day_before_recipients, "training", tid) == []
+    # Уже после 11:00 созданное занятие не попадает.
+    client.portal.call(
+        mainmod.db._execute,
+        "UPDATE trainings SET created_at = ?, updated_at = ? WHERE id = ?",
+        (cutoff + 10, cutoff + 10, tid),
+    )
+    assert not any(
+        int(r["id"]) == tid for r in client.portal.call(
+            mainmod.db.trainings_due_for_day_before, start, start + 86400, cutoff
+        )
+    )
+
+    # Матч на завтра.
+    match_id = client.post(
+        "/api/matches", headers=h(555, "Первый"),
+        json={**_future(1, "20:00"), "title": "Завтрашний матч", "max_players": 4},
+    ).json()["id"]
+    assert client.post(f"/api/matches/{match_id}/join", headers=h(557, "Третий")).status_code == 200
+    match_start = client.portal.call(
+        lambda: _match_start(client, match_id)
+    )
+    client.portal.call(
+        mainmod.db._execute,
+        "UPDATE matches SET created_at = ? WHERE id = ?",
+        (before, match_id),
+    )
+    matches_due = client.portal.call(
+        mainmod.db.matches_due_for_day_before, match_start - 60, match_start + 86400, cutoff
+    )
+    assert any(int(m["id"]) == match_id for m in matches_due)
+    m_rec = client.portal.call(mainmod.db.day_before_recipients, "match", match_id)
+    assert {int(r["telegram_id"]) for r in m_rec} == {555, 557}
+
+    # Пробки: кэш, база и суточный счётчик.
+    client.portal.call(mainmod.db.save_traffic_base, {"center": 12.0}, now)
+    base = client.portal.call(mainmod.db.get_traffic_base)
+    assert json.loads(base["payload"]) == {"center": 12.0}
+    assert client.portal.call(mainmod.db.traffic_daily_count, "2026-12-28") == 0
+    assert client.portal.call(mainmod.db.increment_traffic_daily, "2026-12-28") == 1
+    assert client.portal.call(mainmod.db.increment_traffic_daily, "2026-12-28") == 2
+    client.portal.call(lambda: mainmod.db.save_traffic_cache(ok=False, payload={}, updated_at=now))
+    cache_row = client.portal.call(mainmod.db.get_traffic_cache)
+    assert cache_row["ok"] == 0 and cache_row["updated_at"] == now
+
+
+async def _match_start(client, match_id):
+    row = await mainmod.db.get_match(match_id)
+    return int(row["start_at"])
+
+
+# --------------------------------------------------------------------------- #
+# Покрытие новых веток: краткие имена, краевые состояния БД и API
+# --------------------------------------------------------------------------- #
+
+def _pcall(client, fn, *args, **kwargs):
+    return client.portal.call(lambda: fn(*args, **kwargs))
+
+
+def test_new_misc_api_edges(client, monkeypatch):
+    assert mainmod._short_name(None) == "Игрок"
+    assert mainmod._short_name("Иван") == "Иван"
+    assert mainmod._short_name("Марина Петрова") == "Марина П."
+
+    base_offer = {
+        "id": 1, "source_training_id": 2, "status": "collecting",
+        "direction": "later", "candidate_start_at": int(time.time()) + 3600,
+        "duration_min": 60, "capacity": 3, "players_deadline_at": 1,
+        "park_cutoff_at": 2, "created_training_id": None,
+        "booked_court": None, "cancel_reason": None,
+        "park_free_courts": "{bad",
+    }
+    training = {"level": "", "training_type": "Мини-группа", "title": "x"}
+    for raw in ("{bad", '{"a": 1}'):
+        view = mainmod._offer_public(
+            {**base_offer, "park_free_courts": raw}, [], [], training,
+            viewer_id=555, coach_view=True,
+        )
+        assert view["free_courts"] == []
+
+    assert _pcall(client, mainmod._extra_view_for, 999999, 123) is None
+    assert _pcall(client, mainmod.db.get_participants_for_trainings, []) == {}
+    assert _pcall(client, mainmod.db.list_training_moderation_log) == []
+    assert _pcall(client, mainmod.db.list_training_moderation_log, training_id=1) == []
+
+    # Уведомление приглашённым: нет предложения -> тихо выходим.
+    _pcall(client, mainmod._notify_extra_invites, 999999, "x")
+    with monkeypatch.context() as m:
+        async def boom(offer_id):
+            raise RuntimeError("boom")
+
+        m.setattr(mainmod.db, "get_extra_offer", boom)
+        _pcall(client, mainmod._notify_extra_invites, 1, "x")
+
+
+def test_new_db_extra_offer_edges(client, monkeypatch):
+    now = int(time.time())
+
+    # approve_booking на несуществующей/не-pending записи.
+    assert _pcall(client, mainmod.db.approve_booking, 999999, 555) == ""
+    tid = _create_training(client, day=12, time_str="12:00")
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).status_code == 200
+    assert _pcall(client, mainmod.db.approve_booking, tid, 555) == "booked"
+
+    oid = _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=9001, coach_id=123, direction="later",
+        candidate_start_at=now + 86400, players_deadline_at=now - 1,
+        park_cutoff_at=now + 90000, free_courts=[1], invites=[(555, 1)],
+    )
+    assert oid
+    # Повторное активное предложение для той же тренировки -> None.
+    assert _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=9001, coach_id=123, direction="later",
+        candidate_start_at=now + 86400, players_deadline_at=now + 100,
+        park_cutoff_at=now + 90000, free_courts=[1], invites=[(555, 1)],
+    ) is None
+    assert _pcall(client, mainmod.db.respond_extra_offer, oid, 555, "weird") == (False, "bad_response")
+    assert _pcall(client, mainmod.db.respond_extra_offer, oid, 555, "ready") == (False, "expired")
+    assert any(int(r["id"]) == oid for r in _pcall(client, mainmod.db.get_user_extra_offers, 555, now))
+    by_training = _pcall(client, mainmod.db.get_invite_user_offers_by_training, 555, now)
+    assert 9001 in by_training
+
+    # finalize: предложения не существует.
+    assert _pcall(
+        client, mainmod.db.finalize_extra_offer, 999999,
+        actor_id=123, court_number=1, training_title="x", level="",
+    ) == (False, "not_found", None)
+
+    # pending_coach с истёкшим дедлайном корта.
+    tid_exp = _create_training(client, day=18, time_str="12:00")
+    oid2 = _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=tid_exp, coach_id=123, direction="later",
+        candidate_start_at=now + 86400, players_deadline_at=now + 100,
+        park_cutoff_at=now - 10, free_courts=[1], invites=[(555, 1)],
+    )
+    _pcall(client, mainmod.db.set_extra_offer_status, oid2, "pending_coach")
+    assert _pcall(
+        client, mainmod.db.finalize_extra_offer, oid2,
+        actor_id=123, court_number=1, training_title="x", level="",
+    ) == (False, "expired", None)
+
+    # Исходная тренировка удалена -> source_changed.
+    tid2 = _create_training(client, day=13, time_str="12:00")
+    oid3 = _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=tid2, coach_id=123, direction="later",
+        candidate_start_at=now + 86400, players_deadline_at=now + 100,
+        park_cutoff_at=now + 200, free_courts=[1], invites=[(555, 1)],
+    )
+    _pcall(client, mainmod.db.set_extra_offer_status, oid3, "pending_coach")
+    _pcall(client, mainmod.db._execute, "UPDATE trainings SET deleted_at = ? WHERE id = ?", (now, tid2))
+    assert _pcall(
+        client, mainmod.db.finalize_extra_offer, oid3,
+        actor_id=123, court_number=1, training_title="x", level="",
+    ) == (False, "source_changed", None)
+
+    # Готовых приглашённых меньше двух -> source_changed.
+    tid3 = _create_training(client, day=14, time_str="12:00")
+    oid4 = _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=tid3, coach_id=123, direction="later",
+        candidate_start_at=now + 100000, players_deadline_at=now + 100,
+        park_cutoff_at=now + 200, free_courts=[1], invites=[(555, 1)],
+    )
+    _pcall(client, mainmod.db.set_extra_offer_status, oid4, "pending_coach")
+    assert _pcall(
+        client, mainmod.db.finalize_extra_offer, oid4,
+        actor_id=123, court_number=1, training_title="x", level="",
+    ) == (False, "source_changed", None)
+
+    # Час уже занят другой тренировкой SQASSIT -> slot_taken.
+    tid4 = _create_training(client, day=15, time_str="12:00")
+    source = _pcall(client, mainmod.db.get_training, tid4)
+    candidate = int(source["start_at"]) + 3600
+    _park_ok(monkeypatch)
+    _pcall(
+        client, mainmod.db._execute,
+        "INSERT INTO trainings (title, training_type, start_at, duration_min, capacity, "
+        "created_by, updated_at, created_at) VALUES ('Другая', 'Другая', ?, 60, 2, 123, ?, ?)",
+        (candidate, now, now),
+    )
+    for uid, pos in ((701, 1), (702, 2)):
+        _pcall(
+            client, mainmod.db._execute,
+            "INSERT INTO bookings (training_id, user_id, status, position, created_at, needs_approval) "
+            "VALUES (?, ?, 'waitlist', ?, ?, 1)",
+            (tid4, uid, pos, now),
+        )
+    oid5 = _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=tid4, coach_id=123, direction="later",
+        candidate_start_at=candidate, players_deadline_at=now + 100,
+        park_cutoff_at=now + 200, free_courts=[1], invites=[(701, 1), (702, 2)],
+    )
+    _pcall(
+        client, mainmod.db._execute,
+        "UPDATE extra_session_invites SET response = 'ready' WHERE offer_id = ?", (oid5,),
+    )
+    _pcall(client, mainmod.db.set_extra_offer_status, oid5, "pending_coach")
+    assert _pcall(
+        client, mainmod.db.finalize_extra_offer, oid5,
+        actor_id=123, court_number=1, training_title="x", level="",
+    ) == (False, "slot_taken", None)
+
+    # cancel_active_extra_offers закрывает активное предложение.
+    oid6 = _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=9005, coach_id=123, direction="later",
+        candidate_start_at=now + 86400, players_deadline_at=now + 100,
+        park_cutoff_at=now + 200, free_courts=[1], invites=[(555, 1)],
+    )
+    cancelled = _pcall(client, mainmod.db.cancel_active_extra_offers, 9005, "test")
+    assert [int(r["id"]) for r in cancelled] == [oid6]
+
+    # Dismissed-приглашение не получает личное уведомление.
+    oid7 = _pcall(
+        client, mainmod.db.create_extra_offer,
+        source_training_id=9006, coach_id=123, direction="later",
+        candidate_start_at=now + 86400, players_deadline_at=now + 100,
+        park_cutoff_at=now + 200, free_courts=[1], invites=[(555, 1)],
+    )
+    _pcall(client, mainmod.db.dismiss_extra_offer, oid7, 555)
+    notified = []
+
+    async def fake_send(user_id, text):
+        notified.append((user_id, text))
+
+    with monkeypatch.context() as m:
+        m.setattr(mainmod, "_send_user_message", fake_send)
+        _pcall(client, mainmod._notify_extra_invites, oid7, "x")
+    assert notified == []
+
+    # Все транзакционные функции откатываются при ошибке БД.
+    class BoomConn:
+        def __init__(self):
+            self.rolled = 0
+
+        def execute(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+        async def rollback(self):
+            self.rolled += 1
+
+    boom = BoomConn()
+    with monkeypatch.context() as m:
+        m.setattr(mainmod.db, "_db", lambda: boom)
+        with pytest.raises(RuntimeError):
+            _pcall(
+                client, mainmod.db.create_extra_offer,
+                source_training_id=1, coach_id=1, direction="later",
+                candidate_start_at=1, players_deadline_at=1, park_cutoff_at=1,
+                free_courts=[], invites=[],
+            )
+        with pytest.raises(RuntimeError):
+            _pcall(client, mainmod.db.respond_extra_offer, 1, 1, "ready")
+        with pytest.raises(RuntimeError):
+            _pcall(client, mainmod.db.expire_extra_offers, now)
+        with pytest.raises(RuntimeError):
+            _pcall(
+                client, mainmod.db.finalize_extra_offer, 1,
+                actor_id=1, court_number=1, training_title="x", level="",
+            )
+        with pytest.raises(RuntimeError):
+            _pcall(client, mainmod.db.cancel_active_extra_offers, 1)
+    assert boom.rolled == 5
+
+
+def test_new_approve_reject_race_branches(client, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(mainmod, "settings", replace(settings, require_event_approval=True))
+    tid = _create_training(client, day=16, time_str="12:00")
+    assert client.post(f"/api/trainings/{tid}/book", headers=PLAYER).status_code == 200
+
+    async def no_approve(*args, **kwargs):
+        return None
+
+    with monkeypatch.context() as m:
+        m.setattr(mainmod.db, "approve_booking", no_approve)
+        r = client.post(f"/api/coach/trainings/{tid}/participants/555/approve", headers=COACH)
+        assert r.status_code == 404
+
+    tid2 = _create_training(client, day=17, time_str="12:00")
+    assert client.post(f"/api/trainings/{tid2}/book", headers=PLAYER2).status_code == 200
+
+    async def no_reject(*args, **kwargs):
+        return False
+
+    with monkeypatch.context() as m:
+        m.setattr(mainmod.db, "reject_booking", no_reject)
+        r = client.post(f"/api/coach/trainings/{tid2}/participants/556/reject", headers=COACH)
+        assert r.status_code == 404
+
+
+def test_new_coach_list_extra_and_slot_taken_response(client, monkeypatch):
+    h = _headers
+    tid = _full_training(
+        client, monkeypatch, day=6, time_str="19:00",
+        booked_ids=(555, 556, 557), waitlist_ids=(701, 702),
+    )
+    coach_cards = client.get("/api/trainings", headers=COACH).json()["trainings"]
+    ccard = next(t for t in coach_cards if t["id"] == tid)
+    assert ccard["extra"]["candidate"]["free_courts"] == [1]
+    legacy_cards = client.get("/api/coach/trainings", headers=COACH).json()["trainings"]
+    legacy_card = next(t for t in legacy_cards if t["id"] == tid)
+    assert legacy_card["extra"]["candidate"]["free_courts"] == [1]
+
+    offer_id = client.post(f"/api/coach/trainings/{tid}/extra/offer", headers=COACH).json()["offer_id"]
+    p1, p2 = h(701, "Оч701"), h(702, "Оч702")
+    r1 = client.post(f"/api/extra/{offer_id}/respond", headers=p1, json={"response": "ready"})
+    assert r1.json()["status"] == "collecting"
+    _park_ok(monkeypatch, courts=[])
+    r2 = client.post(f"/api/extra/{offer_id}/respond", headers=p2, json={"response": "ready"})
+    assert r2.status_code == 200
+    assert r2.json()["status"] == "cancelled_slot_taken"

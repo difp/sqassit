@@ -169,6 +169,24 @@
     .app-auth-error .card { width: 100%; max-width: 420px; }
     .app-auth-error .hint { margin: 10px 0 16px; }
     .app-auth-error__actions { display: grid; gap: 8px; }
+    /* Сетевой сбой не должен закрывать всё приложение: показываем компактную
+       плашку поверх контента, пока в фоне идут повторные попытки. */
+    .app-auth-error.is-connection {
+      inset: auto 12px auto 12px; top: calc(var(--safe-top) + 62px);
+      display: block; padding: 0; background: transparent; pointer-events: none;
+    }
+    .app-auth-error.is-connection .card {
+      max-width: none; padding: 12px 14px; pointer-events: auto;
+      box-shadow: var(--shadow-2);
+    }
+    .app-auth-error.is-connection .profile-card__name { font-size: 15px; }
+    .app-auth-error.is-connection .hint { margin: 5px 0 8px; }
+    .app-auth-error__status {
+      margin: 0 0 10px; font-size: 12px; color: var(--text-3);
+    }
+    .app-auth-error.is-connection .app-auth-error__actions {
+      grid-template-columns: 1fr 1fr;
+    }
 
     /* ===== Верхняя панель ===== */
     .app-header {
@@ -618,6 +636,69 @@
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .coach-item__actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+    /* ===== Аватар профиля в шапке ===== */
+    .header-avatar-btn {
+      width: 40px; height: 40px; flex: none; padding: 0; border: 0;
+      border-radius: 50%; background: transparent; cursor: pointer;
+    }
+    .header-avatar-btn .avatar { width: 40px; height: 40px; }
+    .header-avatar-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    /* ===== Подсказка о дороге и доп. тренировка ===== */
+    .commute {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      margin-top: 10px; padding: 9px 10px; border: 0; border-radius: var(--radius-sm);
+      background: var(--surface-2); color: var(--text-2); font: inherit; font-size: 13px;
+      text-align: start; cursor: pointer;
+    }
+    .commute:active { opacity: .7; }
+    .commute svg { width: 16px; height: 16px; flex: none; }
+    .commute__text { flex: 1; min-width: 0; }
+    .commute__text b { color: var(--text); font-weight: 600; }
+    .level-free { color: var(--success); }
+    .level-busy { color: var(--warning); }
+    .level-jam { color: var(--danger); }
+    .extra-box {
+      margin-top: 12px; padding: 12px; border-radius: var(--radius-md);
+      border: 1px solid var(--accent-soft); background: var(--accent-soft);
+    }
+    .extra-box__title { font-size: 14px; font-weight: 600; }
+    .extra-box__text { margin-top: 4px; font-size: 12.5px; color: var(--text-2); line-height: 1.4; }
+    .extra-box__actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    .extra-box__actions .btn { flex: 1 1 0; min-width: 110px; }
+    .traffic-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .traffic-row {
+      display: flex; align-items: center; gap: 8px; padding: 9px 10px;
+      border-radius: var(--radius-sm); background: var(--surface-2); font-size: 13px;
+      border: 0; color: inherit; font-family: inherit; text-align: start; cursor: pointer;
+    }
+    .traffic-row.is-active { outline: 2px solid var(--accent); }
+    .traffic-row__title { flex: 1; min-width: 0; }
+    .traffic-row__min { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .trip-depart { font-size: 18px; font-weight: 600; margin: 4px 0; }
+    .chips--wrap { flex-wrap: wrap; }
+    .coach-panel { margin-top: 16px; }
+    .coach-item-card { margin-top: 10px; }
+    .coach-actions-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .coach-actions-row .btn { flex: 1 1 auto; }
+
+    /* ===== Вращающийся мяч на вкладке «Матч» ===== */
+    .match-hero { display: flex; justify-content: center; padding: 8px 0 14px; }
+    .match-ball {
+      position: relative; width: 56px; height: 56px; border-radius: 50%;
+      background: radial-gradient(circle at 34% 30%, #2b2f36, #0b0c0e 72%);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, .28);
+      animation: match-ball-spin 3.4s linear infinite;
+    }
+    .match-ball__dot {
+      position: absolute; width: 9px; height: 9px; border-radius: 50%;
+      background: #ffd60a; top: 50%; left: 50%; margin: -4.5px 0 0 -4.5px;
+    }
+    .match-ball__dot--a { transform: translateY(-17px); }
+    .match-ball__dot--b { transform: translateY(17px); }
+    @keyframes match-ball-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .match-ball { animation: none; } }
 
     /* ===== Нижняя навигация ===== */
     .tabbar {
@@ -1210,6 +1291,7 @@
       <div class="card">
         <div class="profile-card__name" id="app-auth-error-title">Не удалось открыть приложение</div>
         <p class="hint" id="app-auth-error-text">Telegram не передал данные авторизации. Закройте мини-приложение и откройте его снова.</p>
+        <p class="app-auth-error__status" id="app-auth-error-status" hidden></p>
         <div class="app-auth-error__actions">
           <button class="btn btn--primary btn--block" id="app-auth-retry" type="button">Повторить</button>
           <button class="btn btn--block" id="app-auth-close" type="button" hidden>Закрыть и открыть заново</button>
@@ -1239,6 +1321,10 @@
           </svg>
         </button>
         {% block header_right %}{% endblock %}
+        <button class="header-avatar-btn" id="header-profile" type="button"
+                aria-label="Открыть профиль" title="Профиль">
+          <span class="avatar" id="header-profile-avatar">·</span>
+        </button>
       </div>
     </header>
     <main class="app-main">{% block content %}{% endblock %}</main>
@@ -1257,15 +1343,6 @@
         <circle cx="12" cy="12" r="8.5"/><path d="M7 17.5 17 6.5M8.5 6.5l7 11"/>
       </svg>
       <span>Матч</span>
-    </a>
-    <a class="tab" href="/coach" data-tab="coach" id="tab-coach">
-      <span class="tab__icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 3.2a3.9 3.9 0 1 0 0 7.8 3.9 3.9 0 0 0 0-7.8"/><path d="M4.5 20.8v-.9a7.5 7.5 0 0 1 15 0v.9"/>
-        </svg>
-        <span class="tab__pin" id="tab-coach-pin" hidden></span>
-      </span>
-      <span>Тренер</span>
     </a>
   </nav>
 
@@ -1608,10 +1685,28 @@
       return INIT_DATA_WAIT;
     }
 
-    const GET_RETRY_DELAYS_MS = [0, 900];
+    const GET_RETRY_DELAYS_MS = [0, 900, 2500];
     const REQUEST_TIMEOUT_MS = 6000;
     const INITIAL_REQUEST_TIMEOUT_MS = 12000;
+    const RECOVERY_DELAYS_MS = [2500, 5000, 10000, 20000, 30000];
     let CONNECTION_NEEDS_RECOVERY = false;
+    let recoveryTimer = null;
+    let recoveryCountdown = null;
+    let recoveryDeadline = 0;
+    let recoveryAttempt = 0;
+    let recoveryBusy = false;
+
+    function waitUntilVisible() {
+      if (!document.hidden) return Promise.resolve();
+      return new Promise(resolve => {
+        const onVisibility = () => {
+          if (document.hidden) return;
+          document.removeEventListener('visibilitychange', onVisibility);
+          resolve();
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+      });
+    }
 
     function isRetryableRequestError(error) {
       // fetch отклоняется TypeError при отсутствии сети; AbortError создаём сами
@@ -1623,9 +1718,20 @@
       return new Promise(resolve => setTimeout(resolve, ms));
     }
 
+    function noteRequestSuccess() {
+      CONNECTION_NEEDS_RECOVERY = false;
+      // Сеть вернулась (например, фоновый запрос прошёл) — не ждём конца
+      // backoff-паузы, сразу восстанавливаем профиль и страницу.
+      if (!recoveryBusy && connectionBannerVisible()) {
+        recoveryAttempt = 0;
+        setTimeout(() => { recoverConnection(); }, 0);
+      }
+    }
+
     async function api(path, method = 'GET', body = null, options = {}) {
       await waitForInitData();
-      const retryDelays = method.toUpperCase() === 'GET' ? GET_RETRY_DELAYS_MS : [0];
+      const isGet = method.toUpperCase() === 'GET';
+      const retryDelays = isGet ? GET_RETRY_DELAYS_MS : [0];
       const timeoutMs = Number(options.timeout) > 0
         ? Number(options.timeout)
         : REQUEST_TIMEOUT_MS;
@@ -1682,12 +1788,21 @@
             err.data = data;
             throw err;
           }
-          CONNECTION_NEEDS_RECOVERY = false;
+          noteRequestSuccess();
           return data;
         } catch (e) {
-          lastError = e && e.name === 'AbortError'
+          const aborted = Boolean(e && e.name === 'AbortError');
+          lastError = aborted
             ? new Error('Превышено время ожидания. Проверьте соединение и повторите.')
             : e;
+          // Пока Mini App свёрнут, WebView замораживает сеть и таймеры: аборт
+          // после возврата на экран не означает потерю связи. Дожидаемся
+          // видимости и повторяем GET, не тратя попытку.
+          if (isGet && aborted && document.hidden) {
+            await waitUntilVisible();
+            attempt -= 1;
+            continue;
+          }
           if (!isRetryableRequestError(lastError) || attempt === retryDelays.length - 1) break;
         } finally {
           clearTimeout(timer);
@@ -2521,24 +2636,83 @@
     // Страховка: даже при сбое страничного скрипта не оставляем пустой экран.
     setTimeout(hideAppLoader, 4000);
 
+    function connectionBannerVisible() {
+      const box = document.getElementById('app-auth-error');
+      return Boolean(box && !box.hidden && box.classList.contains('is-connection'));
+    }
+
+    function setConnectionStatus(text) {
+      const status = document.getElementById('app-auth-error-status');
+      if (!status) return;
+      status.hidden = !text;
+      status.textContent = text || '';
+    }
+
+    function clearConnectionRecovery() {
+      if (recoveryTimer) {
+        clearTimeout(recoveryTimer);
+        recoveryTimer = null;
+      }
+      if (recoveryCountdown) {
+        clearInterval(recoveryCountdown);
+        recoveryCountdown = null;
+      }
+      recoveryDeadline = 0;
+    }
+
+    function nextRecoveryDelay() {
+      const delay = RECOVERY_DELAYS_MS[Math.min(recoveryAttempt, RECOVERY_DELAYS_MS.length - 1)];
+      recoveryAttempt += 1;
+      return delay;
+    }
+
+    function updateRecoveryStatus() {
+      if (recoveryDeadline) {
+        const left = Math.max(1, Math.ceil((recoveryDeadline - Date.now()) / 1000));
+        setConnectionStatus('Повторная попытка через ' + left + ' с…');
+        return;
+      }
+      if (recoveryBusy) {
+        setConnectionStatus('Пробуем подключиться…');
+        return;
+      }
+      setConnectionStatus('Приложение попробует восстановить соединение автоматически.');
+    }
+
+    function scheduleConnectionRecovery(delayMs) {
+      clearConnectionRecovery();
+      if (!connectionBannerVisible()) return;
+      recoveryDeadline = Date.now() + delayMs;
+      updateRecoveryStatus();
+      recoveryCountdown = setInterval(updateRecoveryStatus, 1000);
+      recoveryTimer = setTimeout(() => {
+        clearConnectionRecovery();
+        recoverConnection();
+      }, delayMs);
+    }
+
+    function hideAuthError() {
+      const box = document.getElementById('app-auth-error');
+      if (box) {
+        box.hidden = true;
+        box.classList.remove('is-connection');
+      }
+      setConnectionStatus('');
+      clearConnectionRecovery();
+      recoveryAttempt = 0;
+      CONNECTION_NEEDS_RECOVERY = false;
+    }
+
     async function retryAppConnection() {
       const retry = document.getElementById('app-auth-retry');
       if (retry.disabled) return;
       retry.disabled = true;
+      recoveryAttempt = 0;
       try {
         // Страница «Матч» может быть уже загружена, хотя первоначальный
         // /api/me не прошёл: сначала восстанавливаем общий профиль.
-        await APP.refresh();
-        if (typeof window.PAGE_REFRESH === 'function') {
-          await window.PAGE_REFRESH();
-          document.getElementById('app-auth-error').hidden = true;
-          CONNECTION_NEEDS_RECOVERY = false;
-        } else {
-          location.reload();
-        }
-      } catch (e) {
-        const authFailed = Boolean(e && e.status === 401);
-        showAuthError(e && e.message, !authFailed, authFailed);
+        const ok = await recoverConnection(true);
+        if (ok && typeof window.PAGE_REFRESH !== 'function') location.reload();
       } finally {
         retry.disabled = false;
       }
@@ -2559,6 +2733,7 @@
         : isConnectionError
           ? 'Проверьте интернет или VPN. Приложение попробует восстановить соединение автоматически.'
           : 'Telegram не передал данные авторизации. Закройте мини-приложение и откройте его снова.');
+      box.classList.toggle('is-connection', Boolean(isConnectionError));
       if (reload) {
         reload.hidden = !isConnectionError;
         reload.onclick = () => location.reload();
@@ -2579,19 +2754,64 @@
           location.reload();
         };
       }
+      if (isConnectionError) {
+        CONNECTION_NEEDS_RECOVERY = true;
+        recoveryAttempt = 0;
+        scheduleConnectionRecovery(nextRecoveryDelay());
+      } else {
+        clearConnectionRecovery();
+        setConnectionStatus('');
+      }
     }
     window.showAuthError = showAuthError;
 
-    async function recoverConnection() {
-      if (!CONNECTION_NEEDS_RECOVERY || typeof window.PAGE_REFRESH !== 'function') return;
+    async function recoverConnection(manual = false) {
+      if (recoveryBusy) return false;
+      const box = document.getElementById('app-auth-error');
+      const hasError = Boolean(box && !box.hidden);
+      if (!CONNECTION_NEEDS_RECOVERY && !connectionBannerVisible() && !hasError) return false;
+      if (document.hidden && !manual) {
+        scheduleConnectionRecovery(nextRecoveryDelay());
+        return false;
+      }
+      recoveryBusy = true;
+      clearConnectionRecovery();
+      setConnectionStatus('Пробуем подключиться…');
       try {
         await APP.refresh();
-        await window.PAGE_REFRESH();
-        document.getElementById('app-auth-error').hidden = true;
-        CONNECTION_NEEDS_RECOVERY = false;
-      } catch (e) { /* сеть может ещё не восстановиться */ }
+        hideAuthError();
+        hideAppLoader();
+        if (typeof window.PAGE_REFRESH === 'function') {
+          try {
+            await window.PAGE_REFRESH();
+          } catch (e) {
+            if (e && e.status === 401) {
+              showAuthError(e.message, false, true);
+            } else {
+              throw e;
+            }
+          }
+        }
+        return true;
+      } catch (e) {
+        const authFailed = Boolean(e && e.status === 401);
+        CONNECTION_NEEDS_RECOVERY = !authFailed;
+        if (!authFailed && connectionBannerVisible()) {
+          const text = document.getElementById('app-auth-error-text');
+          if (text) text.textContent = (e && e.message) || 'Проверьте соединение и повторите.';
+          scheduleConnectionRecovery(nextRecoveryDelay());
+        } else {
+          showAuthError(e && e.message, !authFailed, authFailed);
+        }
+        return false;
+      } finally {
+        recoveryBusy = false;
+      }
     }
-    window.addEventListener('online', recoverConnection);
+    window.addEventListener('online', () => {
+      recoveryAttempt = 0;
+      recoverConnection();
+    });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) recoverConnection();
     });
@@ -2648,40 +2868,20 @@
         });
     });
 
-    // Индикатор на вкладке «Тренер»: есть новые заявки на занятия.
-    const coachPin = document.getElementById('tab-coach-pin');
-    const coachTab = document.getElementById('tab-coach');
-    function setCoachIndicator(count) {
-      if (!coachPin) return;
-      const n = Math.max(0, Number(count) || 0);
-      coachPin.hidden = n === 0;
-      coachPin.textContent = '';
-      if (coachTab) {
-        if (n) coachTab.setAttribute('aria-label', `Тренер, новых заявок: ${n}`);
-        else coachTab.removeAttribute('aria-label');
-      }
+    // Аватар в шапке открывает профиль (в «Расписании» — шторку, иначе — главную).
+    function paintHeaderAvatar() {
+      const holder = document.getElementById('header-profile-avatar');
+      if (!holder || !APP.me) return;
+      holder.outerHTML = avatarHtml(
+        APP.me.first_name, APP.me.avatar_url, false, '', 'header-profile-avatar'
+      );
     }
-    window.setCoachIndicator = setCoachIndicator;
-
-    async function refreshCoachIndicator() {
-      if (!APP.me || !APP.me.is_coach) {
-        setCoachIndicator(0);
-        return;
-      }
-      try {
-        const data = await api('/api/coach/pending');
-        setCoachIndicator(data.pending_count);
-      } catch (e) {
-        // Индикатор не должен мешать загрузке страницы.
-      }
-    }
-    window.refreshCoachIndicator = refreshCoachIndicator;
-
-    APP.ready.then(refreshCoachIndicator);
-    setInterval(() => { if (!document.hidden) refreshCoachIndicator(); }, 60000);
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) refreshCoachIndicator();
+    window.paintHeaderAvatar = paintHeaderAvatar;
+    document.getElementById('header-profile')?.addEventListener('click', () => {
+      if (typeof window.openProfile === 'function') window.openProfile();
+      else location.href = '/?profile=1';
     });
+    APP.ready.then(paintHeaderAvatar);
   </script>
   {% block scripts %}{% endblock %}
 </body>

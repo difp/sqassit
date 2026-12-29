@@ -882,7 +882,7 @@ def test_pending_training_button_opens_coach_and_specific_training(monkeypatch):
     button = keyboard.inline_keyboard[0][0]
     url = urlsplit(button.web_app.url)
     assert button.text == "Открыть заявки · 1"
-    assert url.path == "/app/coach"
+    assert url.path == "/app"
     assert parse_qs(url.query) == {
         "source": ["bot"], "v": [mainmod.bot_module.WEB_APP_VERSION], "training": ["42"]
     }

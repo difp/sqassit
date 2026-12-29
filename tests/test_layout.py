@@ -63,16 +63,16 @@ def test_coach_participants_open_by_default() -> None:
     assert coach.count('badge badge--warn">Заявки: ${pending}') == 1
 
 
-def test_coach_tab_has_pending_badge() -> None:
+def test_only_two_tabs_and_profile_avatar() -> None:
     base = BASE.read_text()
-    coach = (TEMPLATES / "coach.html").read_text()
 
-    assert 'id="tab-coach-pin"' in base
-    assert ".tab__pin" in base
-    assert "width: 8px; height: 8px" in base
-    assert "setCoachIndicator" in base
-    assert "refreshCoachIndicator" in base
-    assert "window.setCoachIndicator(" in coach
+    # В приложении ровно две нижние вкладки: «Расписание» и «Матч».
+    assert 'id="tab-coach"' not in base
+    assert "tab-coach-pin" not in base
+    assert base.count('class="tab"') == 2
+    # Профиль открывается по аватару в шапке.
+    assert 'id="header-profile"' in base
+    assert "paintHeaderAvatar" in base
 
 
 def test_coach_players_search_always_visible_list_collapsed() -> None:

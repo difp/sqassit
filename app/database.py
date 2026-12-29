@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS users (
     notify_matches        INTEGER NOT NULL DEFAULT 1, -- лента матчей и события матчей
     notify_trainings      INTEGER NOT NULL DEFAULT 1, -- напоминания и изменения записи
     notify_messages       INTEGER NOT NULL DEFAULT 1, -- личные сообщения от пользователей
+    notify_day_before     INTEGER NOT NULL DEFAULT 1, -- напоминание за день до занятия
+    district              TEXT NOT NULL DEFAULT '',   -- район для подсказки о дороге
+    show_traffic          INTEGER NOT NULL DEFAULT 1, -- показывать подсказку о пробках
     notes                 TEXT NOT NULL DEFAULT '',
     bio                   TEXT NOT NULL DEFAULT '',   -- кратко о тренере
     links                 TEXT NOT NULL DEFAULT '[]', -- ссылки тренера (JSON-массив)
@@ -114,6 +117,12 @@ CREATE TABLE IF NOT EXISTS trainings (
     deleted_by            INTEGER,
     created_by            INTEGER,
     room_code             TEXT,                       -- код комнаты турнира (squashtabs)
+    venue                 TEXT NOT NULL DEFAULT 'park', -- park | avaks
+    court_number          INTEGER,                    -- номер корта в Park (1..3)
+    park_rental_id        TEXT,
+    source_offer_id       INTEGER,                    -- из какого доп. предложения создана
+    cancel_reason         TEXT NOT NULL DEFAULT '',
+    updated_at            INTEGER NOT NULL DEFAULT 0,
     created_at            INTEGER NOT NULL
 );
 
@@ -291,6 +300,84 @@ CREATE TABLE IF NOT EXISTS reminder_deliveries (
     PRIMARY KEY (training_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS day_before_deliveries (
+    kind      TEXT NOT NULL,             -- training | match
+    entity_id INTEGER NOT NULL,
+    user_id   INTEGER NOT NULL,
+    sent_at   INTEGER NOT NULL,
+    PRIMARY KEY (kind, entity_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS extra_session_offers (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_training_id   INTEGER NOT NULL,
+    coach_id             INTEGER NOT NULL,
+    direction            TEXT NOT NULL CHECK (direction IN ('later', 'earlier')),
+    candidate_start_at   INTEGER NOT NULL,
+    duration_min         INTEGER NOT NULL DEFAULT 60,
+    capacity             INTEGER NOT NULL DEFAULT 3,
+    status               TEXT NOT NULL CHECK (status IN (
+                           'collecting', 'pending_coach', 'created',
+                           'declined_by_player', 'declined_by_coach',
+                           'expired', 'cancelled')),
+    cancel_reason        TEXT,
+    players_deadline_at  INTEGER NOT NULL,
+    park_cutoff_at       INTEGER NOT NULL,
+    park_free_courts     TEXT NOT NULL DEFAULT '[]',
+    park_price_rub       INTEGER,
+    booked_court         INTEGER,
+    park_rental_id       TEXT,
+    created_training_id  INTEGER,
+    created_at           INTEGER NOT NULL,
+    updated_at           INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_extra_offer_active
+    ON extra_session_offers(source_training_id)
+    WHERE status IN ('collecting', 'pending_coach');
+
+CREATE TABLE IF NOT EXISTS extra_session_invites (
+    offer_id       INTEGER NOT NULL,
+    user_id        INTEGER NOT NULL,
+    queue_position INTEGER NOT NULL,
+    response       TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (response IN ('pending', 'ready', 'declined')),
+    responded_at   INTEGER,
+    dismissed_at   INTEGER,
+    PRIMARY KEY (offer_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS training_moderation_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    training_id INTEGER NOT NULL,
+    actor_id    INTEGER NOT NULL,
+    action      TEXT NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    before_json TEXT NOT NULL DEFAULT '{}',
+    after_json  TEXT NOT NULL DEFAULT '{}',
+    owner_id    INTEGER,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_training_moderation_training
+    ON training_moderation_log(training_id, created_at);
+
+CREATE TABLE IF NOT EXISTS traffic_cache (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    updated_at INTEGER NOT NULL,
+    ok         INTEGER NOT NULL DEFAULT 0,
+    payload    TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS traffic_base (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    updated_at INTEGER NOT NULL,
+    payload    TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS traffic_daily (
+    day   TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS event_notifications (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     kind        TEXT NOT NULL,             -- training | training_booked | ...
@@ -365,6 +452,7 @@ async def _migrate() -> None:
     bookings_cols = await columns_of("bookings")
     event_notifications_cols = await columns_of("event_notifications")
     messages_cols = await columns_of("messages")
+    moderation_cols = await columns_of("training_moderation_log")
     onboarding_was_present = "onboarding_seen" in users_cols
 
     additions = {
@@ -401,6 +489,15 @@ async def _migrate() -> None:
             "ALTER TABLE users ADD COLUMN notify_messages INTEGER NOT NULL DEFAULT 1"
         ),
         ("users", "phone"): "ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''",
+        ("users", "notify_day_before"): "ALTER TABLE users ADD COLUMN notify_day_before INTEGER NOT NULL DEFAULT 1",
+        ("users", "district"): "ALTER TABLE users ADD COLUMN district TEXT NOT NULL DEFAULT ''",
+        ("users", "show_traffic"): "ALTER TABLE users ADD COLUMN show_traffic INTEGER NOT NULL DEFAULT 1",
+        ("trainings", "venue"): "ALTER TABLE trainings ADD COLUMN venue TEXT NOT NULL DEFAULT 'park'",
+        ("trainings", "court_number"): "ALTER TABLE trainings ADD COLUMN court_number INTEGER",
+        ("trainings", "park_rental_id"): "ALTER TABLE trainings ADD COLUMN park_rental_id TEXT",
+        ("trainings", "source_offer_id"): "ALTER TABLE trainings ADD COLUMN source_offer_id INTEGER",
+        ("trainings", "cancel_reason"): "ALTER TABLE trainings ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''",
+        ("trainings", "updated_at"): "ALTER TABLE trainings ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
         ("coaches", "is_manager"): "ALTER TABLE coaches ADD COLUMN is_manager INTEGER NOT NULL DEFAULT 0",
         ("match_players", "status"): (
             "ALTER TABLE match_players ADD COLUMN status TEXT NOT NULL DEFAULT 'booked'"
@@ -426,6 +523,9 @@ async def _migrate() -> None:
         ("messages", "client_id"): (
             "ALTER TABLE messages ADD COLUMN client_id TEXT NOT NULL DEFAULT ''"
         ),
+        ("training_moderation_log", "owner_id"): (
+            "ALTER TABLE training_moderation_log ADD COLUMN owner_id INTEGER"
+        ),
     }
     present = {
         "trainings": trainings_cols,
@@ -436,6 +536,7 @@ async def _migrate() -> None:
         "bookings": bookings_cols,
         "event_notifications": event_notifications_cols,
         "messages": messages_cols,
+        "training_moderation_log": moderation_cols,
     }
     for (table, column), ddl in additions.items():
         if column not in present[table]:
@@ -470,6 +571,11 @@ async def _migrate() -> None:
     await _conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_event_notifications_delete "
         "ON event_notifications(delete_at)"
+    )
+
+    # У старых тренировок не было updated_at — считаем датой изменения создания.
+    await _conn.execute(
+        "UPDATE trainings SET updated_at = created_at WHERE updated_at = 0"
     )
 
     # Старые сводки, ранее сохранённые без срока, тоже подлежат очистке.
@@ -698,6 +804,9 @@ async def set_player_profile(
     phone: str | None = None,
     skill_level: str | None = None,
     show_level: bool | None = None,
+    notify_day_before: bool | None = None,
+    district: str | None = None,
+    show_traffic: bool | None = None,
 ) -> None:
     """Сохраняет профиль, приватность, телефон и настройки уведомлений."""
     def flag(value: bool | None) -> int | None:
@@ -715,7 +824,10 @@ async def set_player_profile(
                notify_messages = COALESCE(?, notify_messages),
                phone = COALESCE(?, phone),
                skill_level = COALESCE(?, skill_level),
-               show_level = COALESCE(?, show_level)
+               show_level = COALESCE(?, show_level),
+               notify_day_before = COALESCE(?, notify_day_before),
+               district = COALESCE(?, district),
+               show_traffic = COALESCE(?, show_traffic)
          WHERE telegram_id = ?
         """,
         (
@@ -729,6 +841,9 @@ async def set_player_profile(
             phone,
             skill_level,
             flag(show_level),
+            flag(notify_day_before),
+            district,
+            flag(show_traffic),
             telegram_id,
         ),
     )
@@ -905,6 +1020,7 @@ async def set_notification_settings(
     matches: bool | None = None,
     trainings: bool | None = None,
     messages: bool | None = None,
+    day_before: bool | None = None,
 ) -> None:
     """Обновляет только выбранные переключатели уведомлений."""
     def flag(value: bool | None) -> int | None:
@@ -916,7 +1032,8 @@ async def set_notification_settings(
            SET notifications_enabled = COALESCE(?, notifications_enabled),
                notify_matches = COALESCE(?, notify_matches),
                notify_trainings = COALESCE(?, notify_trainings),
-               notify_messages = COALESCE(?, notify_messages)
+               notify_messages = COALESCE(?, notify_messages),
+               notify_day_before = COALESCE(?, notify_day_before)
          WHERE telegram_id = ?
         """,
         (
@@ -924,6 +1041,7 @@ async def set_notification_settings(
             flag(matches),
             flag(trainings),
             flag(messages),
+            flag(day_before),
             telegram_id,
         ),
     )
@@ -1175,16 +1293,22 @@ async def create_training(
     reminder_enabled: bool,
     created_by: int,
     level: str = "",
+    venue: str = "park",
+    court_number: int | None = None,
+    source_offer_id: int | None = None,
 ) -> int:
+    now = int(time.time())
     return await _execute(
         """
         INSERT INTO trainings (title, training_type, start_at, duration_min, capacity, level,
-                               reminder_offset_min, reminder_enabled, created_by, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               reminder_offset_min, reminder_enabled, created_by,
+                               venue, court_number, source_offer_id, updated_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             title, training_type, start_at, duration_min, capacity, level,
-            reminder_offset_min, int(reminder_enabled), created_by, int(time.time()),
+            reminder_offset_min, int(reminder_enabled), created_by,
+            venue, court_number, source_offer_id, now, now,
         ),
     )
 
@@ -1239,12 +1363,14 @@ async def update_training_details(
                 "level = COALESCE(?, level), "
                 "reminder_enabled = COALESCE(?, reminder_enabled), "
                 "reminder_offset_min = COALESCE(?, reminder_offset_min), "
-                "reminder_sent = CASE WHEN ? THEN 0 ELSE reminder_sent END WHERE id = ?",
+                "reminder_sent = CASE WHEN ? THEN 0 ELSE reminder_sent END, "
+                "updated_at = ? WHERE id = ?",
                 (
                     training_type, training_type, start_at,
                     capacity, duration_min, level,
                     None if reminder_enabled is None else int(reminder_enabled),
-                    reminder_offset_min, int(reset_reminder), training_id,
+                    reminder_offset_min, int(reset_reminder),
+                    int(time.time()), training_id,
                 ),
             )
             if reset_reminder:
@@ -1273,8 +1399,8 @@ async def update_reminder_settings(
         try:
             await db.execute(
                 "UPDATE trainings SET reminder_enabled = ?, reminder_offset_min = ?, "
-                "reminder_sent = 0 WHERE id = ?",
-                (int(enabled), offset_min, training_id),
+                "reminder_sent = 0, updated_at = ? WHERE id = ?",
+                (int(enabled), offset_min, int(time.time()), training_id),
             )
             await db.execute("DELETE FROM reminder_deliveries WHERE training_id = ?", (training_id,))
             await db.commit()
@@ -1396,6 +1522,8 @@ async def list_upcoming_trainings(now: int, until: int | None = None) -> list[ai
         SELECT t.*,
                (SELECT COUNT(*) FROM bookings b
                  WHERE b.training_id = t.id AND b.status = 'booked') AS booked_count,
+               (SELECT COUNT(*) FROM bookings b
+                 WHERE b.training_id = t.id AND b.status = 'waitlist') AS waitlist_count,
                EXISTS(SELECT 1 FROM training_tournaments st
                        WHERE st.training_id = t.id AND st.started = 1) AS tournament_started
           FROM trainings t
@@ -1537,22 +1665,28 @@ async def set_training_owner(training_id: int, new_owner: int) -> None:
     )
 
 
-async def soft_delete_training(training_id: int, deleted_by: int) -> None:
+async def soft_delete_training(
+    training_id: int, deleted_by: int, reason: str = ""
+) -> None:
     """
     Мягкое удаление: строка и все записи СОХРАНЯЮТСЯ, помечается deleted_at.
     Это позволяет восстановить тренировку (сценарий «случайно удалил»).
     """
+    now = int(time.time())
     await _execute(
-        "UPDATE trainings SET deleted_at = ?, deleted_by = ? WHERE id = ?",
-        (int(time.time()), deleted_by, training_id),
+        "UPDATE trainings SET deleted_at = ?, deleted_by = ?, cancel_reason = ?, "
+        "updated_at = ? WHERE id = ?",
+        (now, deleted_by, (reason or "").strip()[:300], now, training_id),
     )
 
 
 async def restore_training(training_id: int) -> None:
     """Восстанавливает тренировку из корзины."""
+    now = int(time.time())
     await _execute(
-        "UPDATE trainings SET deleted_at = NULL, deleted_by = NULL WHERE id = ?",
-        (training_id,),
+        "UPDATE trainings SET deleted_at = NULL, deleted_by = NULL, cancel_reason = '', "
+        "updated_at = ? WHERE id = ?",
+        (now, training_id),
     )
 
 
@@ -2774,4 +2908,608 @@ async def list_match_feed_recipients() -> list[aiosqlite.Row]:
         SELECT telegram_id FROM users
          WHERE notifications_enabled = 1 AND notify_matches = 1
         """
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Напоминание за день: выборка, доставки и настройки
+# --------------------------------------------------------------------------- #
+
+async def trainings_due_for_day_before(
+    day_start: int, day_end: int, cutoff_at: int
+) -> list[aiosqlite.Row]:
+    """Активные группы на завтра, где есть свободные места и не было правок после 11:00."""
+    return await _fetchall(
+        """
+        SELECT t.*,
+               (SELECT COUNT(*) FROM bookings b
+                 WHERE b.training_id = t.id AND b.status = 'booked') AS booked_count
+          FROM trainings t
+         WHERE t.deleted_at IS NULL
+           AND t.start_at >= ? AND t.start_at < ?
+           AND t.capacity >= 3
+           AND t.reminder_enabled = 1
+           AND t.created_at <= ?
+           AND t.updated_at <= ?
+           AND (SELECT COUNT(*) FROM bookings b
+                 WHERE b.training_id = t.id AND b.status = 'booked') BETWEEN 1 AND t.capacity - 1
+         ORDER BY t.start_at ASC
+        """,
+        (day_start, day_end, cutoff_at, cutoff_at),
+    )
+
+
+async def matches_due_for_day_before(
+    day_start: int, day_end: int, cutoff_at: int
+) -> list[aiosqlite.Row]:
+    """Опубликованные матчи на завтра, где есть свободные места."""
+    return await _fetchall(
+        """
+        SELECT m.*,
+               (SELECT COUNT(*) FROM match_players p
+                 WHERE p.match_id = m.id AND p.status = 'booked') AS booked_count
+          FROM matches m
+         WHERE m.deleted_at IS NULL AND m.published = 1
+           AND m.start_at >= ? AND m.start_at < ?
+           AND m.max_players >= 3
+           AND m.created_at <= ?
+           AND (SELECT COUNT(*) FROM match_players p
+                 WHERE p.match_id = m.id AND p.status = 'booked')
+               BETWEEN 1 AND m.max_players - 1
+         ORDER BY m.start_at ASC
+        """,
+        (day_start, day_end, cutoff_at),
+    )
+
+
+async def day_before_recipients(kind: str, entity_id: int) -> list[aiosqlite.Row]:
+    """Записанные участники с включёнными уведомлениями и дневным тумблером."""
+    table = "bookings" if kind == "training" else "match_players"
+    entity_col = "training_id" if kind == "training" else "match_id"
+    notify_col = "notify_trainings" if kind == "training" else "notify_matches"
+    return await _fetchall(
+        f"""
+        SELECT u.telegram_id
+          FROM {table} b
+          JOIN users u ON u.telegram_id = b.user_id
+         WHERE b.{entity_col} = ? AND b.status = 'booked'
+           AND u.notifications_enabled = 1
+           AND u.{notify_col} = 1
+           AND u.notify_day_before = 1
+           AND NOT EXISTS (
+               SELECT 1 FROM day_before_deliveries d
+                WHERE d.kind = ? AND d.entity_id = ? AND d.user_id = b.user_id
+           )
+         ORDER BY b.user_id
+        """,
+        (entity_id, kind, entity_id),
+    )
+
+
+async def mark_day_before_delivered(
+    kind: str, entity_id: int, user_id: int, sent_at: int
+) -> None:
+    await _execute(
+        "INSERT OR IGNORE INTO day_before_deliveries (kind, entity_id, user_id, sent_at) "
+        "VALUES (?, ?, ?, ?)",
+        (kind, entity_id, user_id, sent_at),
+    )
+
+
+async def has_day_before_delivery(kind: str, entity_id: int, user_id: int) -> bool:
+    return await _fetchone(
+        "SELECT 1 FROM day_before_deliveries WHERE kind = ? AND entity_id = ? AND user_id = ?",
+        (kind, entity_id, user_id),
+    ) is not None
+
+
+# --------------------------------------------------------------------------- #
+# Журнал модерации
+# --------------------------------------------------------------------------- #
+
+async def log_training_moderation(
+    training_id: int,
+    actor_id: int,
+    action: str,
+    *,
+    reason: str = "",
+    before: Any = None,
+    after: Any = None,
+) -> int:
+    """Пишет действие тренера в журнал. Актор всегда приходит из сессии."""
+    return await _execute(
+        "INSERT INTO training_moderation_log "
+        "(training_id, actor_id, action, reason, before_json, after_json, owner_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, (SELECT created_by FROM trainings WHERE id = ?), ?)",
+        (
+            training_id, actor_id, action, (reason or "")[:300],
+            json.dumps(before or {}, ensure_ascii=False, default=str),
+            json.dumps(after or {}, ensure_ascii=False, default=str),
+            training_id,
+            int(time.time()),
+        ),
+    )
+
+
+async def list_training_moderation_log(
+    *, training_id: int | None = None, limit: int = 100
+) -> list[aiosqlite.Row]:
+    limit = max(1, min(limit, 500))
+    if training_id is None:
+        return await _fetchall(
+            "SELECT l.*, u.first_name AS actor_name FROM training_moderation_log l "
+            "LEFT JOIN users u ON u.telegram_id = l.actor_id "
+            "ORDER BY l.id DESC LIMIT ?",
+            (limit,),
+        )
+    return await _fetchall(
+        "SELECT l.*, u.first_name AS actor_name FROM training_moderation_log l "
+        "LEFT JOIN users u ON u.telegram_id = l.actor_id "
+        "WHERE l.training_id = ? ORDER BY l.id DESC LIMIT ?",
+        (training_id, limit),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Пробки: кэш и суточный счётчик запросов
+# --------------------------------------------------------------------------- #
+
+async def save_traffic_cache(
+    *, ok: bool, payload: dict[str, Any], updated_at: int | None = None
+) -> None:
+    await _execute(
+        "INSERT INTO traffic_cache (id, updated_at, ok, payload) VALUES (1, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, "
+        "ok = excluded.ok, payload = excluded.payload",
+        (int(updated_at if updated_at is not None else time.time()), int(ok),
+         json.dumps(payload, ensure_ascii=False)),
+    )
+
+
+async def get_traffic_cache() -> aiosqlite.Row | None:
+    return await _fetchone("SELECT * FROM traffic_cache WHERE id = 1")
+
+
+async def save_traffic_base(payload: dict[str, Any], updated_at: int | None = None) -> None:
+    await _execute(
+        "INSERT INTO traffic_base (id, updated_at, payload) VALUES (1, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, payload = excluded.payload",
+        (int(updated_at if updated_at is not None else time.time()),
+         json.dumps(payload, ensure_ascii=False)),
+    )
+
+
+async def get_traffic_base() -> aiosqlite.Row | None:
+    return await _fetchone("SELECT * FROM traffic_base WHERE id = 1")
+
+
+async def traffic_daily_count(day: str) -> int:
+    row = await _fetchone("SELECT count FROM traffic_daily WHERE day = ?", (day,))
+    return int(row["count"]) if row is not None else 0
+
+
+async def increment_traffic_daily(day: str) -> int:
+    await _execute(
+        "INSERT INTO traffic_daily (day, count) VALUES (?, 1) "
+        "ON CONFLICT(day) DO UPDATE SET count = count + 1",
+        (day,),
+    )
+    return await traffic_daily_count(day)
+
+
+# --------------------------------------------------------------------------- #
+# Дополнительная тренировка: предложения и приглашения
+# --------------------------------------------------------------------------- #
+
+async def create_extra_offer(
+    *,
+    source_training_id: int,
+    coach_id: int,
+    direction: str,
+    candidate_start_at: int,
+    players_deadline_at: int,
+    park_cutoff_at: int,
+    free_courts: list[int],
+    invites: list[tuple[int, int]],
+    capacity: int = 3,
+    price_rub: int | None = None,
+) -> int | None:
+    """Создаёт активное предложение; None — если активное уже есть."""
+    db = _db()
+    now = int(time.time())
+    async with _lock:
+        try:
+            cursor = await db.execute(
+                "INSERT OR IGNORE INTO extra_session_offers "
+                "(source_training_id, coach_id, direction, candidate_start_at, duration_min, "
+                " capacity, status, players_deadline_at, park_cutoff_at, park_free_courts, "
+                " park_price_rub, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 60, ?, 'collecting', ?, ?, ?, ?, ?, ?)",
+                (
+                    source_training_id, coach_id, direction, candidate_start_at, capacity,
+                    players_deadline_at, park_cutoff_at,
+                    json.dumps(free_courts), price_rub, now, now,
+                ),
+            )
+            if cursor.rowcount == 0:
+                await db.commit()
+                return None
+            assert cursor.lastrowid is not None
+            offer_id = int(cursor.lastrowid)
+            for user_id, position in invites:
+                await db.execute(
+                    "INSERT OR IGNORE INTO extra_session_invites "
+                    "(offer_id, user_id, queue_position) VALUES (?, ?, ?)",
+                    (offer_id, user_id, position),
+                )
+            await db.commit()
+            return offer_id
+        except BaseException:
+            await db.rollback()
+            raise
+
+
+async def get_extra_offer(offer_id: int) -> aiosqlite.Row | None:
+    return await _fetchone("SELECT * FROM extra_session_offers WHERE id = ?", (offer_id,))
+
+
+async def get_active_extra_offer(source_training_id: int) -> aiosqlite.Row | None:
+    return await _fetchone(
+        "SELECT * FROM extra_session_offers WHERE source_training_id = ? "
+        "AND status IN ('collecting', 'pending_coach') ORDER BY id DESC LIMIT 1",
+        (source_training_id,),
+    )
+
+
+async def get_latest_extra_offer(source_training_id: int) -> aiosqlite.Row | None:
+    return await _fetchone(
+        "SELECT * FROM extra_session_offers WHERE source_training_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (source_training_id,),
+    )
+
+
+async def list_extra_invites(offer_id: int) -> list[aiosqlite.Row]:
+    return await _fetchall(
+        """
+        SELECT i.offer_id, i.user_id, i.user_id AS telegram_id, i.queue_position,
+               i.response, i.responded_at, i.dismissed_at, u.first_name,
+               u.username, u.avatar_file_id, u.display_mode, u.show_username
+          FROM extra_session_invites i
+          JOIN users u ON u.telegram_id = i.user_id
+         WHERE i.offer_id = ?
+         ORDER BY i.queue_position ASC, i.user_id ASC
+        """,
+        (offer_id,),
+    )
+
+
+async def get_user_extra_offers(user_id: int, now: int) -> list[aiosqlite.Row]:
+    """Предложения приглашённого игрока: активные и недавние завершённые."""
+    return await _fetchall(
+        """
+        SELECT o.*, i.response AS my_response, i.queue_position, i.dismissed_at
+          FROM extra_session_invites i
+          JOIN extra_session_offers o ON o.id = i.offer_id
+         WHERE i.user_id = ? AND i.dismissed_at IS NULL
+           AND (o.status IN ('collecting', 'pending_coach') OR o.updated_at >= ?)
+         ORDER BY o.id DESC LIMIT 10
+        """,
+        (user_id, now - 7 * 86400),
+    )
+
+
+async def get_invite_user_offers_by_training(user_id: int, now: int) -> dict[int, aiosqlite.Row]:
+    rows = await get_user_extra_offers(user_id, now)
+    result: dict[int, aiosqlite.Row] = {}
+    for row in rows:
+        result.setdefault(int(row["source_training_id"]), row)
+    return result
+
+
+async def respond_extra_offer(offer_id: int, user_id: int, response: str) -> tuple[bool, str]:
+    """Ответ приглашённого. Возвращает (ok, новый статус или причина)."""
+    if response not in {"ready", "declined", "pending"}:
+        return False, "bad_response"
+    db = _db()
+    now = int(time.time())
+    async with _lock:
+        try:
+            async with db.execute(
+                "SELECT o.status, o.players_deadline_at, i.response, i.queue_position "
+                "FROM extra_session_offers o JOIN extra_session_invites i ON i.offer_id = o.id "
+                "WHERE o.id = ? AND i.user_id = ?",
+                (offer_id, user_id),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                await db.commit()
+                return False, "not_invited"
+            if row["status"] != "collecting":
+                await db.commit()
+                return False, "closed"
+            if int(row["players_deadline_at"]) <= now:
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'expired', updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return False, "expired"
+            if response == "declined":
+                await db.execute(
+                    "UPDATE extra_session_invites SET response = 'declined', responded_at = ? "
+                    "WHERE offer_id = ? AND user_id = ?",
+                    (now, offer_id, user_id),
+                )
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'declined_by_player', "
+                    "updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return True, "declined_by_player"
+            await db.execute(
+                "UPDATE extra_session_invites SET response = ?, responded_at = ? "
+                "WHERE offer_id = ? AND user_id = ?",
+                (response, now if response != "pending" else None, offer_id, user_id),
+            )
+            if response == "pending":
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'collecting', updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return True, "collecting"
+            async with db.execute(
+                "SELECT COUNT(*) AS total, SUM(CASE WHEN response = 'ready' THEN 1 ELSE 0 END) AS ready "
+                "FROM extra_session_invites WHERE offer_id = ?",
+                (offer_id,),
+            ) as cur:
+                counts = await cur.fetchone()
+            assert counts is not None
+            if int(counts["total"]) >= 2 and int(counts["total"]) == int(counts["ready"] or 0):
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'pending_coach', updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return True, "pending_coach"
+            await db.execute(
+                "UPDATE extra_session_offers SET updated_at = ? WHERE id = ?", (now, offer_id)
+            )
+            await db.commit()
+            return True, "collecting"
+        except BaseException:
+            await db.rollback()
+            raise
+
+
+async def set_extra_offer_status(
+    offer_id: int, status: str, *, cancel_reason: str | None = None
+) -> bool:
+    return bool(await _execute_rowcount(
+        "UPDATE extra_session_offers SET status = ?, cancel_reason = COALESCE(?, cancel_reason), "
+        "updated_at = ? WHERE id = ?",
+        (status, cancel_reason, int(time.time()), offer_id),
+    ))
+
+
+async def dismiss_extra_offer(offer_id: int, user_id: int) -> bool:
+    return bool(await _execute_rowcount(
+        "UPDATE extra_session_invites SET dismissed_at = ? "
+        "WHERE offer_id = ? AND user_id = ?",
+        (int(time.time()), offer_id, user_id),
+    ))
+
+
+async def expire_extra_offers(now: int) -> list[aiosqlite.Row]:
+    """Истекает collecting по дедлайну игроков, pending_coach — по дедлайну корта."""
+    db = _db()
+    async with _lock:
+        try:
+            async with db.execute(
+                "SELECT id, source_training_id, status FROM extra_session_offers "
+                "WHERE (status = 'collecting' AND players_deadline_at <= ?) "
+                "   OR (status = 'pending_coach' AND park_cutoff_at <= ?)",
+                (now, now),
+            ) as cur:
+                rows = list(await cur.fetchall())
+            if rows:
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'expired', updated_at = ? "
+                    "WHERE (status = 'collecting' AND players_deadline_at <= ?) "
+                    "   OR (status = 'pending_coach' AND park_cutoff_at <= ?)",
+                    (now, now, now),
+                )
+            await db.commit()
+            return rows
+        except BaseException:
+            await db.rollback()
+            raise
+
+
+async def finalize_extra_offer(
+    offer_id: int,
+    *,
+    actor_id: int,
+    court_number: int,
+    training_title: str,
+    level: str,
+) -> tuple[bool, str, int | None]:
+    """
+    Подтверждение тренером: создаёт тренировку на 3 места и записывает двоих.
+    Возвращает (ok, причина/статус, id новой тренировки).
+    """
+    db = _db()
+    now = int(time.time())
+    async with _lock:
+        try:
+            async with db.execute(
+                "SELECT o.*, t.deleted_at AS source_deleted, t.start_at AS source_start, "
+                "t.duration_min AS source_duration, t.training_type AS source_type, "
+                "t.level AS source_level, t.capacity AS source_capacity "
+                "FROM extra_session_offers o JOIN trainings t ON t.id = o.source_training_id "
+                "WHERE o.id = ?",
+                (offer_id,),
+            ) as cur:
+                offer = await cur.fetchone()
+            if offer is None:
+                await db.commit()
+                return False, "not_found", None
+            if offer["status"] != "pending_coach":
+                await db.commit()
+                return False, "closed", None
+            if int(offer["park_cutoff_at"]) <= now:
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'expired', updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return False, "expired", None
+            if offer["source_deleted"] is not None or int(offer["source_start"]) <= now:
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'cancelled', cancel_reason = 'source_changed', "
+                    "updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return False, "source_changed", None
+            async with db.execute(
+                "SELECT i.user_id FROM extra_session_invites i "
+                "JOIN bookings b ON b.training_id = ? AND b.user_id = i.user_id "
+                "WHERE i.offer_id = ? AND i.response = 'ready' AND b.status = 'waitlist' "
+                "ORDER BY i.queue_position ASC",
+                (offer["source_training_id"], offer_id),
+            ) as cur:
+                invited = list(await cur.fetchall())
+            if len(invited) < 2:
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'cancelled', cancel_reason = 'source_changed', "
+                    "updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return False, "source_changed", None
+            candidate = int(offer["candidate_start_at"])
+            duration = int(offer["duration_min"])
+            async with db.execute(
+                "SELECT 1 FROM trainings WHERE deleted_at IS NULL AND id != ? "
+                "AND start_at < ? AND start_at + duration_min * 60 > ? LIMIT 1",
+                (offer["source_training_id"], candidate + duration * 60, candidate),
+            ) as cur:
+                conflict = await cur.fetchone()
+            if conflict is not None:
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'cancelled', cancel_reason = 'slot_taken', "
+                    "updated_at = ? WHERE id = ?",
+                    (now, offer_id),
+                )
+                await db.commit()
+                return False, "slot_taken", None
+            title = (training_title or offer["source_type"] or "Тренировка").strip()[:100]
+            level_value = level if level is not None else (offer["source_level"] or "")
+            cursor = await db.execute(
+                "INSERT INTO trainings (title, training_type, start_at, duration_min, capacity, level, "
+                " reminder_offset_min, reminder_enabled, created_by, venue, court_number, "
+                " source_offer_id, updated_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 270, 1, ?, 'park', ?, ?, ?, ?)",
+                (
+                    title, title, candidate, duration, int(offer["capacity"]), level_value,
+                    actor_id, court_number, offer_id, now, now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            new_training_id = int(cursor.lastrowid)
+            invitee_ids = [int(r["user_id"]) for r in invited[:2]]
+            for uid in invitee_ids:
+                await db.execute(
+                    "UPDATE bookings SET status = 'cancelled', position = 0, needs_approval = 0 "
+                    "WHERE training_id = ? AND user_id = ?",
+                    (offer["source_training_id"], uid),
+                )
+                await db.execute(
+                    "INSERT INTO bookings (training_id, user_id, status, position, needs_approval, created_at) "
+                    "VALUES (?, ?, 'booked', 0, 0, ?) "
+                    "ON CONFLICT(training_id, user_id) DO UPDATE SET status = 'booked', position = 0, "
+                    "needs_approval = 0",
+                    (new_training_id, uid, now),
+                )
+            await db.execute(
+                "UPDATE extra_session_offers SET status = 'created', booked_court = ?, "
+                "created_training_id = ?, updated_at = ? WHERE id = ?",
+                (court_number, new_training_id, now, offer_id),
+            )
+            await db.commit()
+            return True, "created", new_training_id
+        except BaseException:
+            await db.rollback()
+            raise
+
+
+async def has_overlapping_training(start_at: int, end_at: int, *, exclude_id: int | None = None) -> bool:
+    """Есть ли активная тренировка SQASSIT, пересекающаяся с интервалом."""
+    row = await _fetchone(
+        "SELECT 1 FROM trainings WHERE deleted_at IS NULL AND id != COALESCE(?, -1) "
+        "AND start_at < ? AND start_at + duration_min * 60 > ? LIMIT 1",
+        (exclude_id, end_at, start_at),
+    )
+    return row is not None
+
+
+async def cancel_active_extra_offers(
+    source_training_id: int, reason: str = "source_changed"
+) -> list[aiosqlite.Row]:
+    """Закрывает активное предложение исходной тренировки после изменения."""
+    db = _db()
+    now = int(time.time())
+    async with _lock:
+        try:
+            async with db.execute(
+                "SELECT * FROM extra_session_offers WHERE source_training_id = ? "
+                "AND status IN ('collecting', 'pending_coach')",
+                (source_training_id,),
+            ) as cur:
+                rows = list(await cur.fetchall())
+            if rows:
+                await db.execute(
+                    "UPDATE extra_session_offers SET status = 'cancelled', cancel_reason = ?, "
+                    "updated_at = ? WHERE source_training_id = ? "
+                    "AND status IN ('collecting', 'pending_coach')",
+                    (reason, now, source_training_id),
+                )
+            await db.commit()
+            return rows
+        except BaseException:
+            await db.rollback()
+            raise
+
+
+async def list_moderation_log_for_coach(
+    coach_id: int,
+    *,
+    training_id: int | None = None,
+    limit: int = 100,
+) -> list[aiosqlite.Row]:
+    """Журнал только по своим (автор/соавтор) занятиям тренера."""
+    limit = max(1, min(limit, 500))
+    params: list[Any] = [coach_id, coach_id, coach_id, coach_id]
+    extra = ""
+    if training_id is not None:
+        extra = " AND l.training_id = ?"
+        params.append(training_id)
+    params.append(limit)
+    return await _fetchall(
+        f"""
+        SELECT l.*, u.first_name AS actor_name
+          FROM training_moderation_log l
+          LEFT JOIN trainings t ON t.id = l.training_id
+          LEFT JOIN users u ON u.telegram_id = l.actor_id
+         WHERE (t.created_by = ? OR l.owner_id = ? OR EXISTS (
+                   SELECT 1 FROM event_coauthors c
+                    WHERE c.event_type = 'training' AND c.event_id = l.training_id AND c.user_id = ?
+               ) OR (t.id IS NULL AND l.actor_id = ?)){extra}
+         ORDER BY l.id DESC
+         LIMIT ?
+        """,
+        tuple(params),
     )

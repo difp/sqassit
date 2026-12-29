@@ -9,8 +9,9 @@ INDEX = Path(__file__).resolve().parents[1] / "app" / "templates" / "index.html"
 def test_get_requests_retry_but_mutations_do_not() -> None:
     html = BASE.read_text()
 
-    assert "const GET_RETRY_DELAYS_MS = [0, 900];" in html
-    assert "const retryDelays = method.toUpperCase() === 'GET' ? GET_RETRY_DELAYS_MS : [0];" in html
+    assert "const GET_RETRY_DELAYS_MS = [0, 900, 2500];" in html
+    assert "const isGet = method.toUpperCase() === 'GET';" in html
+    assert "const retryDelays = isGet ? GET_RETRY_DELAYS_MS : [0];" in html
     assert "isRetryableRequestError" in html
     # Фоновые запросы — 6 с, первичная загрузка — 12 с.
     assert "setTimeout(() => controller.abort(), timeoutMs)" in html
@@ -22,10 +23,42 @@ def test_connection_error_can_recover_without_webview_reload() -> None:
 
     assert "Нет соединения с приложением" in html
     assert "retryAppConnection" in html
-    assert "window.addEventListener('online', recoverConnection);" in html
+    assert "window.addEventListener('online', () => {" in html
     assert "document.addEventListener('visibilitychange'" in html
     assert "window.PAGE_REFRESH" in html
     assert 'id="app-auth-reload"' in html
+
+
+def test_connection_error_is_non_blocking_banner_with_auto_retry() -> None:
+    html = BASE.read_text()
+
+    # Сетевой сбой показывает компактную плашку поверх контента, а не
+    # полноэкранную заглушку, и сам повторяет восстановление с backoff.
+    assert ".app-auth-error.is-connection {" in html
+    assert "box.classList.toggle('is-connection', Boolean(isConnectionError));" in html
+    assert "const RECOVERY_DELAYS_MS = [2500, 5000, 10000, 20000, 30000];" in html
+    assert "scheduleConnectionRecovery(nextRecoveryDelay());" in html
+    assert "Повторная попытка через " in html
+    assert 'id="app-auth-error-status"' in html
+    # Успешный фоновый запрос не ждёт конца паузы, а сразу запускает восстановление.
+    assert "if (!recoveryBusy && connectionBannerVisible()) {" in html
+
+
+def test_hidden_webview_timeout_retries_without_spending_attempt() -> None:
+    html = BASE.read_text()
+
+    # Свёрнутый WebView замораживает сеть: таймаут после возврата — не повод
+    # считать соединение потерянным и расходовать попытку.
+    assert "if (isGet && aborted && document.hidden) {" in html
+    assert "await waitUntilVisible();" in html
+    assert "attempt -= 1;" in html
+
+
+def test_match_page_restores_coach_button_after_recovery() -> None:
+    match = (BASE.parent / "match.html").read_text()
+
+    assert "window.PAGE_REFRESH = async () => {" in match
+    assert "if (add && APP.me) add.hidden = false;" in match
 
 
 def test_bfcache_restore_refreshes_without_reload() -> None:
