@@ -3359,6 +3359,7 @@ async def api_players(
                 "telegram_id": r["telegram_id"],
                 "username": username_for_viewer(r, coach_view=True),
                 "username_visible": bool(r["show_username"]),
+                "phone": r["phone"] or "",
                 "about": r["about"] or "",
                 "display_mode": r["display_mode"] or "name",
                 "notes": r["notes"],

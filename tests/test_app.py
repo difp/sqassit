@@ -1499,6 +1499,17 @@ def test_coach_players_search(client):
     assert found["players"][0]["first_name"] == animal["name"]
     assert found["players"][0]["anonymous"] is True
 
+    # Телефон игрока виден только тренеру и приходит в списке для заметок.
+    assert client.put(
+        "/api/me/profile",
+        headers=player,
+        json={"phone": "+7 (999) 123-45-67"},
+    ).status_code == 200
+    contact = client.get(
+        "/api/coach/players", headers=COACH, params={"q": "ivan"}
+    ).json()["players"]
+    assert contact[0]["phone"] == "+79991234567"
+
     # Слишком длинный запрос не уходит в БД.
     assert client.get(
         "/api/coach/players", headers=COACH, params={"q": "x" * 101}

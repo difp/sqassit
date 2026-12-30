@@ -291,6 +291,76 @@ def test_coach_messages_block_is_interactive_and_complete() -> None:
     assert "if (APP.me && APP.me.is_coach) await openCoachChat(peer, '')" in html
 
 
+def test_coach_panel_audit_fixes_keep_buttons_working() -> None:
+    html = INDEX.read_text()
+
+    # Доп. тренировка: игроки не видят кнопок подтверждения корта, а тренер
+    # не видит кнопок ответа игроков; после закрытого предложения тренер
+    # снова может предложить новый слот.
+    assert "const activeOffer = offer && offer.active ? offer : null;" in html
+    assert "else if (!stateIsCoach && (activeOffer || cand)) {" in html
+    assert "if (stateIsCoach && activeOffer && activeOffer.status === 'pending_coach')" in html
+    assert "if (stateIsCoach && ex.candidate && !activeOffer)" in html
+    assert "Ждём ответа игроков на предложение." in html
+
+    # Начать чат с игроком можно из участников занятия и из «Игроки и заметки».
+    assert 'data-coach-chat="${p.telegram_id}"' in html
+    assert 'data-coach-chat-name="${esc(p.first_name || \'Игрок\')}"' in html
+    assert "COACH_CHAT_USER = Number(userId) || userId;" in html
+    assert "if (COACH_CHAT_USER !== requestedUser) return;" in html
+    assert "if (COACH_CHAT_USER !== userId || !coachChatSheet.classList.contains('is-open')) return;" in html
+
+    # Заметка тренера — отдельная шторка, а не prompt(); телефон приходит с сервера.
+    assert 'id="player-note-sheet"' in html
+    assert "function openPlayerNote(" in html
+    assert "prompt('Заметка об игроке" not in html
+    assert 'data-crm-notes="${esc(p.notes || \'\')}"' in html
+
+    # Тренеру не показывается «Стать тренером», а тип занятия влияет на название.
+    assert "if (applySection) applySection.hidden = isCoach;" in html
+    assert "if (!APP.me || APP.me.is_coach) {" in html
+    assert "if (ev.target?.name !== 'kind') return;" in html
+    assert "f.training_type.value = ev.target.value;" in html
+
+    # Создание из истории/корзины переключает на активные занятия, а
+    # обновление страницы в истории не рисует активные как прошедшие.
+    assert "function setCoachSegment(view)" in html
+    assert "COACH_VIEW = 'active';" in html
+    assert "setCoachSegment('active');" in html
+    assert "if (COACH_VIEW !== 'active') return;" in html
+    assert "const scheduleRefresh = (APP.me && APP.me.is_coach && COACH_VIEW !== 'active')" in html
+
+    # На узком экране три вкладки «Активные / История / Корзина» остаются
+    # в один ряд, а не переносятся сеткой 2+1.
+    base = BASE.read_text()
+    assert ".segmented { display: grid; grid-template-columns: 1fr 1fr; }" not in base
+    assert ".segmented { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }" in base
+
+    # Быстрое переключение вкладок не даёт старому ответу перерисовать чужой
+    # список и не сбивает активную вкладку.
+    assert "let coachViewRequest = 0;" in html
+    assert "if (request !== coachViewRequest || COACH_VIEW !== view) return;" in html
+    assert "coachViewRequest += 1;" in html
+
+    # Под выбранной вкладкой не остаются карточки другого списка: активные
+    # всегда рисуются как активные, история/корзина — только в #coach-list,
+    # при смене вкладки старый список заменяется заглушкой загрузки.
+    assert "let COACH_LIST_RENDERED = null;" in html
+    assert "COACH_LIST_RENDERED !== view" in html
+    assert "schedule.innerHTML = trainings.map(t => coachTrainingCard(t, true)).join('');" in html
+    assert "COACH_VIEW === 'history' ? coachHistoryCard(t)" not in html
+    assert "COACH_VIEW === 'deleted' ? deletedCoachCard(t)" not in html
+    assert "setCoachSegment(view);" in html
+    assert "hideScheduleError();" in html
+    assert "view === 'deleted' ? 'Корзина пуста.' : 'История пуста.'" in html
+
+    # Все три вкладки рисуют карточки в одном месте под панелью, а не
+    # прыгают между внутренним списком панели и общим расписанием.
+    panel = html.split('id="coach-panel"', 1)[1].split('</section>', 1)[0]
+    assert 'id="coach-list"' not in panel
+    assert '<div id="schedule"></div>\n<div id="coach-list" hidden></div>' in html
+
+
 def test_coach_active_view_has_no_stale_loading_placeholder() -> None:
     html = INDEX.read_text()
 

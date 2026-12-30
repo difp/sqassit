@@ -1228,7 +1228,7 @@
       .profile-card__top { align-items: flex-start; gap: var(--space-2); }
       .profile-card__text { flex: 1; }
       .profile-actions { flex-direction: column; }
-      .segmented { display: grid; grid-template-columns: 1fr 1fr; }
+      .segmented { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
       .segmented button { font-size: 11px; }
       .row2 { grid-template-columns: 1fr; gap: 0; }
       .btn { padding-inline: 12px; }
